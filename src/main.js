@@ -159,7 +159,9 @@ async function loadMapledFile(file) {
       video.addEventListener('error', () => rej(new Error('Could not read video')), { once: true });
     });
     editor.setMapledImage(video, file);
+    editor.autoFitMapled();
     videoSync.refresh();
+    videoSync.play();
     setMode('2d');
     toast(t('toast.videoLoaded', { w: video.videoWidth, h: video.videoHeight, time: formatTime(video.duration) }), 'success');
   } else if (file.type.startsWith('image/')) {
@@ -172,6 +174,7 @@ async function loadMapledFile(file) {
         img.src = url;
       });
       editor.setMapledImage(img, file);
+      editor.autoFitMapled();
       videoSync.refresh();
       setMode('2d');
       toast(t('toast.imageLoaded', { w: img.naturalWidth, h: img.naturalHeight }), 'success');
@@ -311,14 +314,22 @@ class VideoSync {
     this._dom.seek.value = D > 0 ? String(Math.round((t / D) * 1000)) : '0';
   }
 
-  // Auto-pause shorter videos as the longest plays past their length.
+  // Auto-pause shorter videos as the longest plays past their length, and loop
+  // the whole timeline back to 0 once the longest video reaches its end.
   _tick() {
     if (!this.isPlaying()) { this._raf = 0; return; }
+    const D = this.duration();
     const t = this.currentTime();
-    for (const v of this.videos) {
-      if (t >= v.duration - 0.05 && !v.paused) {
-        try { v.pause(); } catch {}
-        v.currentTime = Math.max(0, v.duration - 0.01);
+    if (D > 0 && t >= D - 0.05) {
+      // Loop: rewind everything and keep playing.
+      this.seek(0);
+      for (const v of this.videos) v.play().catch(() => {});
+    } else {
+      for (const v of this.videos) {
+        if (t >= v.duration - 0.05 && !v.paused) {
+          try { v.pause(); } catch {}
+          v.currentTime = Math.max(0, v.duration - 0.01);
+        }
       }
     }
     this._renderControls();
@@ -637,12 +648,28 @@ function rebuildGroupDropdown(activate) {
 
   groupSelect.value = cur ?? '';
   if (groupSelect.selectedIndex < 0) groupSelect.value = GROUP_ALL;
+  if (typeof updateImport2dBtn === 'function') updateImport2dBtn();
 }
 groupSelect.addEventListener('change', () => {
   const value = groupSelect.value;
   editor.setActiveGroup(value === GROUP_ALL ? GROUP_ALL : value);
   videoSync.refresh();
 });
+
+// "Import Image / Video" (2D tab): only enabled/highlighted when a specific
+// group is active (not "All"), since the import targets the active group.
+const import2dBtn = $('#btn-import-2d');
+function updateImport2dBtn() {
+  const enabled = groupSelect.value !== GROUP_ALL;
+  import2dBtn.disabled = !enabled;
+  import2dBtn.classList.toggle('active', enabled);
+}
+import2dBtn.addEventListener('click', () => {
+  const v = groupSelect.value;
+  if (v === GROUP_ALL) return;
+  importMapledForGroup(v);
+});
+updateImport2dBtn();
 
 // Rename active group
 $('#btn-rename-group').addEventListener('click', () => {
@@ -683,7 +710,7 @@ ledManager.addEventListener('change', () => {
 ledManager.addEventListener('selection', () => {
   // Keep "Group selected" button enabled state in sync (UI also handles it).
 });
-editor.addEventListener('group-changed', () => videoSync.refresh());
+editor.addEventListener('group-changed', () => { videoSync.refresh(); updateImport2dBtn(); });
 editor.addEventListener('mapled-changed', () => videoSync.refresh());
 
 // ============ Save / Open project ============

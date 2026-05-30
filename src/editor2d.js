@@ -482,9 +482,44 @@ export class Editor2D extends EventTarget {
     });
   }
 
-  _snap(v) {
-    if (!this.snapToGrid) return v;
-    return Math.round(v / this.gridSize) * this.gridSize;
+  // Grid snapping was replaced by object (edge/corner) snapping — kept as a
+  // pass-through so resize math stays unchanged.
+  _snap(v) { return v; }
+
+  // Ids of the LEDs currently being dragged (the whole selection for a group
+  // move, otherwise just the primary).
+  _draggingIds() {
+    if (this._dragGroup && this._dragGroup.length) return new Set(this._dragGroup.map((g) => g.led.id));
+    return new Set(this._dragLed ? [this._dragLed.id] : []);
+  }
+
+  // Snap the proposed top-left (x,y) of `led` so its edges/centres/corners line
+  // up with nearby LEDs. Returns the {dx,dy} nudge to apply. Snaps to the
+  // closest matching edge within a pixel threshold on each axis independently
+  // (so corner alignment falls out naturally).
+  _computeObjectSnap(led, x, y) {
+    if (!this.snapToGrid) return { dx: 0, dy: 0 };
+    const TH = 8 / this.viewScale;
+    const w = led.map2d.w, h = led.map2d.h;
+    const movX = [x, x + w / 2, x + w];
+    const movY = [y, y + h / 2, y + h];
+    const excl = this._draggingIds();
+    let bestDx = null, bestDy = null;
+    for (const other of this._visibleLeds()) {
+      if (excl.has(other.id)) continue;
+      const m = other.map2d;
+      const oX = [m.x, m.x + m.w / 2, m.x + m.w];
+      const oY = [m.y, m.y + m.h / 2, m.y + m.h];
+      for (const a of movX) for (const b of oX) {
+        const d = b - a;
+        if (Math.abs(d) <= TH && (bestDx === null || Math.abs(d) < Math.abs(bestDx))) bestDx = d;
+      }
+      for (const a of movY) for (const b of oY) {
+        const d = b - a;
+        if (Math.abs(d) <= TH && (bestDy === null || Math.abs(d) < Math.abs(bestDy))) bestDy = d;
+      }
+    }
+    return { dx: bestDx || 0, dy: bestDy || 0 };
   }
 
   // ============ Event handling ============
@@ -617,10 +652,13 @@ export class Editor2D extends EventTarget {
     if (this._mode === 'drag') {
       const dx = w.x - this._dragOrigin.worldDown.x;
       const dy = w.y - this._dragOrigin.worldDown.y;
-      // Snap the primary LED, then apply the same delta to the rest of the
-      // selection so the group moves together and stays relatively aligned.
-      const nx = this._snap(this._dragOrigin.x + dx);
-      const ny = this._snap(this._dragOrigin.y + dy);
+      // Object snapping: align the primary LED's edges/corners to nearby LEDs,
+      // then apply the same delta to the rest of the selection so the group
+      // moves together and stays relatively aligned.
+      let nx = this._dragOrigin.x + dx;
+      let ny = this._dragOrigin.y + dy;
+      const snap = this._computeObjectSnap(led, nx, ny);
+      nx += snap.dx; ny += snap.dy;
       const adx = nx - this._dragOrigin.x;
       const ady = ny - this._dragOrigin.y;
       if (this._dragGroup && this._dragGroup.length > 1) {

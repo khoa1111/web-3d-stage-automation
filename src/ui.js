@@ -17,6 +17,9 @@ export class UI {
     /** Group names whose children are collapsed in the LED list. */
     this._collapsedGroups = new Set();
 
+    /** When true, the next object-tree render scrolls the active row into view. */
+    this._scrollPending = false;
+
     ledManager.on('change', () => {
       this.renderObjectTree();
       this.renderLedList();
@@ -24,13 +27,17 @@ export class UI {
       this.renderStats();
     });
     ledManager.on('selection', () => {
+      this._scrollPending = true;
       this.renderObjectTree();
       this.renderLedList();
       this.renderProps();
     });
 
-    // Reflect the 3D-view highlight set in the object tree.
-    viewer3d.addEventListener?.('highlight-changed', () => this.renderObjectTree());
+    // Reflect the 3D-view highlight set in the object tree (and scroll to it).
+    viewer3d.addEventListener?.('highlight-changed', () => { this._scrollPending = true; this.renderObjectTree(); });
+
+    // Keep the per-group mapled buttons (loaded state + scene badge) current.
+    editor2d.addEventListener?.('mapled-changed', () => this.renderLedList());
 
     // Re-render dynamic content on language change.
     i18n.addEventListener('change', () => {
@@ -93,12 +100,17 @@ export class UI {
       }
 
       const highlighted = !isGroup && this.viewer?.isHighlighted?.(node);
+      // Row is "selected" if it maps to a selected LED (group → any child selected).
+      let selectedRow = false;
+      if (isGroup) selectedRow = _collectGroupLeds(node, this.ledManager).some((l) => this.ledManager.isSelected(l.id));
+      else { const l = this.ledManager.findByMesh(node.uuid); selectedRow = !!l && this.ledManager.isSelected(l.id); }
 
       const li = document.createElement('li');
       li.className = 'tree-item'
         + (ledStatus === 'full' ? ' is-led' : '')
         + (ledStatus === 'partial' ? ' is-partial' : '')
         + (isGroup ? ' is-group' : '')
+        + (selectedRow ? ' selected' : '')
         + (highlighted ? ' is-highlight' : '')
         + (node.visible === false ? ' is-objhidden' : '');
       li.style.paddingLeft = `${8 + depth * 16}px`;
@@ -160,6 +172,13 @@ export class UI {
 
       list.appendChild(li);
     });
+
+    // Jump the tree to the newly selected / highlighted row.
+    if (this._scrollPending) {
+      this._scrollPending = false;
+      const target = list.querySelector('.tree-item.selected') || list.querySelector('.tree-item.is-highlight');
+      target?.scrollIntoView({ block: 'nearest' });
+    }
   }
 
   // Show/hide an object in both the 3D view (node.visible) and the 2D editor
@@ -222,10 +241,13 @@ export class UI {
       header.className = 'led-group-header' + (collapsed ? ' collapsed' : '');
       // Mapled import is available for every bucket (including "Ungrouped") so
       // there is always a visible opener for the file picker. Lock / overlay /
-      // ungroup are real-group only.
+      // ungroup are real-group only. When media is loaded in the current scene
+      // the button is highlighted and shows a badge with the scene number.
+      const hasMedia = !!this.editor?.getGroupsMap?.().get(groupName)?.image;
+      const sceneNo = (window.__app?.scenes?.current ?? 0) + 1;
       const mapledBtn = `
-        <button class="grp-btn grp-mapled" title="${escAttr(t('group.mapled.title'))}">
-          ${_mapledIcon()}
+        <button class="grp-btn grp-mapled ${hasMedia ? 'is-loaded' : ''}" title="${escAttr(t('group.mapled.title'))}">
+          ${_mapledIcon()}${hasMedia ? `<span class="grp-badge">${sceneNo}</span>` : ''}
         </button>`;
       const toggles = isReal ? `
         <button class="grp-btn grp-lock ${allLocked ? 'is-locked' : ''}" title="${escAttr(t(allLocked ? 'group.unlock.title' : 'group.lock.title'))}">

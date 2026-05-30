@@ -376,6 +376,13 @@ code {
 .panel-body::-webkit-scrollbar-thumb { background: rgba(129,172,255,0.12); border-radius: 4px; }
 .panel-body::-webkit-scrollbar-thumb:hover { background: rgba(129,172,255,0.25); }
 
+/* Object Hierarchy: keep the search bar + action buttons fixed at the top and
+   only let the layer list scroll. */
+.panel-objects .panel-body { display: flex; flex-direction: column; overflow: hidden; }
+.panel-objects .search-row,
+.panel-objects .auto-detect-row { flex-shrink: 0; }
+.panel-objects #object-tree { flex: 1 1 auto; overflow-y: auto; min-height: 0; }
+
 
 /* ============ Badges ============ */
 .badge {
@@ -499,6 +506,25 @@ code {
 .led-group-header .grp-lock.is-locked { color: var(--warn); }
 .led-group-header .grp-overlay.is-hidden { color: var(--accent); }
 .led-group-header .grp-ungroup:hover { color: var(--danger); }
+
+/* Mapled import button: highlighted with a scene-number badge when media is
+   loaded for this group in the current scene. */
+.led-group-header .grp-mapled { position: relative; }
+.led-group-header .grp-mapled.is-loaded {
+  color: var(--accent-2);
+  background: var(--accent-soft);
+  border-color: rgba(234,95,40,0.30);
+}
+.led-group-header .grp-mapled.is-loaded svg { opacity: 1; }
+.led-group-header .grp-mapled .grp-badge {
+  position: absolute; top: -5px; right: -5px;
+  min-width: 14px; height: 14px; padding: 0 3px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--accent); color: #fff;
+  font-size: 9px; font-weight: 700; line-height: 1;
+  border-radius: 999px;
+  box-shadow: 0 0 0 1.5px var(--panel);
+}
 
 
 /* ============ Object tree + LED list ============ */
@@ -674,6 +700,16 @@ code {
   border-color: rgba(234,95,40,0.30);
 }
 .tool-sep { width: 1px; background: var(--border); margin: 2px 3px; }
+
+/* Import Image / Video button — primary accent when enabled, dimmed when not. */
+.tool-btn-primary.active {
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent);
+}
+.tool-btn-primary.active:hover { background: var(--accent-2); border-color: var(--accent-2); }
+.tool-btn-primary:disabled { opacity: 0.4; cursor: default; }
+.tool-btn-primary:disabled:hover { background: transparent; border-color: transparent; }
 
 .view-hint {
   position: absolute; bottom: 12px; right: 12px;
