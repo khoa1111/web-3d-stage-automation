@@ -49,6 +49,7 @@ export class Viewer3D extends EventTarget {
     this._allMeshes = [];
 
     this._wireframe = false;
+    this._backface = true; // true = cull backfaces (FrontSide), default for imported single-sided geometry
 
     this._bind();
     this._loop = this._loop.bind(this);
@@ -210,6 +211,10 @@ export class Viewer3D extends EventTarget {
       }
     });
 
+    // Re-apply current wireframe / backface state to the freshly loaded meshes.
+    if (this._wireframe) this.setWireframe(true);
+    this._applyBackface();
+
     this.fitToObject(root);
     this.requestRender();
     this.dispatchEvent(new CustomEvent('model-loaded', { detail: { root } }));
@@ -264,6 +269,21 @@ export class Viewer3D extends EventTarget {
       mats.forEach((mt) => { if (mt) mt.wireframe = on; });
     }
     this.requestRender();
+  }
+
+  // Backface culling: on → THREE.FrontSide (cull back faces); off → THREE.DoubleSide.
+  // Only affects imported model meshes (not the mapled overlay, which manages its own side).
+  setBackfaceCulling(on) {
+    this._backface = on;
+    this._applyBackface();
+    this.requestRender();
+  }
+  _applyBackface() {
+    const side = this._backface ? THREE.FrontSide : THREE.DoubleSide;
+    for (const m of this._allMeshes) {
+      const mats = Array.isArray(m.material) ? m.material : [m.material];
+      mats.forEach((mt) => { if (mt && mt.side !== side) { mt.side = side; mt.needsUpdate = true; } });
+    }
   }
 
   // ============ Picking ============

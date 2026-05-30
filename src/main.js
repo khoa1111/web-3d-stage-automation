@@ -420,6 +420,14 @@ wireBtn.addEventListener('click', () => {
   wireBtn.classList.toggle('active', on);
   viewer.setWireframe(on);
 });
+// Backface culling toggle. Active = cull backfaces (FrontSide); off = render
+// both sides (DoubleSide) so the inside of single-sided imported geometry shows.
+const backfaceBtn = $('#toggle-backface');
+backfaceBtn.addEventListener('click', () => {
+  const on = !backfaceBtn.classList.contains('active');
+  backfaceBtn.classList.toggle('active', on);
+  viewer.setBackfaceCulling(on);
+});
 const overlay3dBtn = $('#toggle-overlay-3d');
 overlay3dBtn.addEventListener('click', () => {
   const on = !overlay3dBtn.classList.contains('active');
@@ -466,23 +474,11 @@ ledManager.toggleGroup = function (group) {
 
 // ============ 2D toolbar ============
 $('#scale-select').addEventListener('change', (e) => editor.setViewScale(parseFloat(e.target.value)));
-$('#grid-size').addEventListener('input', (e) => editor.setGridSize(e.target.value));
 const snapBtn = $('#toggle-snap');
 snapBtn.addEventListener('click', () => {
   const on = !snapBtn.classList.contains('active');
   snapBtn.classList.toggle('active', on);
   editor.setSnap(on);
-});
-
-// Pixel-pitch — debounced undo snapshot.
-let _pitchTimer = null;
-$('#pixel-pitch').addEventListener('input', (e) => {
-  const v = parseFloat(e.target.value);
-  if (!isNaN(v) && v > 0) {
-    clearTimeout(_pitchTimer);
-    _pitchTimer = setTimeout(() => undo.pushSnapshot('pixel-pitch'), 0);
-    ledManager.setPixelPitch(v);
-  }
 });
 
 $('#mapled-opacity').addEventListener('input', (e) => editor.setMapledOpacity(+e.target.value / 100));
@@ -532,9 +528,8 @@ maskBtn.addEventListener('click', () => {
   editor.setMaskOutside(on);
 });
 
-// Undo buttons in both views.
+// Undo button (top bar).
 $('#btn-undo').addEventListener('click', () => undo.undo());
-$('#btn-undo-2d').addEventListener('click', () => undo.undo());
 
 // ============ Groups & locking ============
 
