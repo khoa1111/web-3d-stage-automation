@@ -7,6 +7,7 @@ import { Editor2D, GROUP_ALL } from './editor2d.js';
 import { UI } from './ui.js';
 import { UndoStack } from './undoStack.js';
 import { SectionsManager } from './sectionsManager.js';
+import { SceneManager } from './scenes.js';
 import { loadModelFromFile } from './fileLoader.js';
 import { $, looksLikeLed, readFileAsDataURL, setStatus, toast } from './utils.js';
 import { i18n, t } from './i18n.js';
@@ -340,6 +341,15 @@ class VideoSync {
 }
 
 const videoSync = new VideoSync();
+
+// Scene system: each scene stores the per-group media map. Switching scenes
+// swaps the editor's media, so refresh the video sync and the 3D overlay.
+const scenes = new SceneManager(editor, {
+  onApply: () => {
+    videoSync.refresh();
+    editor.dispatchEvent(new CustomEvent('mapled-changed', { detail: { group: editor.activeGroup } }));
+  },
+});
 
 function formatTime(sec) {
   if (!isFinite(sec)) return '00:00';
@@ -769,4 +779,4 @@ sections.startAutoSave();
 sections.maybeOfferRestore();
 
 // Expose for debugging and for the UI's internal handlers (lock toggle uses it).
-window.__app = { ledManager, viewer, editor, ui, undo, sections, importMapledForGroup, utils: { toast } };
+window.__app = { ledManager, viewer, editor, ui, undo, sections, scenes, importMapledForGroup, utils: { toast } };

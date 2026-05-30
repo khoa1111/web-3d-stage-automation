@@ -82,6 +82,46 @@ export class Editor2D extends EventTarget {
   // Iterate (groupName, state) pairs for every group that has any state.
   groupsWithState() { return [...this._groups.entries()]; }
 
+  // ============ Scene support ============
+  // The per-group media map IS the active scene's content; the SceneManager
+  // swaps whole maps in/out to change scenes.
+  getGroupsMap() { return this._groups; }
+  setGroupsMap(map) {
+    // Pause any video that was playing in the outgoing scene.
+    const prev = this._currentMapled();
+    if (prev?.image instanceof HTMLVideoElement && !prev.image.paused) {
+      try { prev.image.pause(); } catch {}
+    }
+    this._stopVideoLoop();
+    this._groups = map instanceof Map ? map : new Map();
+    const cur = this._currentMapled();
+    this._video = (cur?.image instanceof HTMLVideoElement) ? cur.image : null;
+    this.render();
+    this.dispatchEvent(new CustomEvent('mapled-changed', { detail: { group: this._activeKey() } }));
+  }
+
+  // Deep-ish clone of a group-media map: media elements are recreated from the
+  // same source URL so each scene owns independent <img>/<video> elements.
+  static cloneGroupsMap(src) {
+    const out = new Map();
+    for (const [name, s] of src.entries()) {
+      const c = { x: s.x, y: s.y, scale: s.scale, opacity: s.opacity, overlayHidden: s.overlayHidden, _sourceFile: s._sourceFile, image: null };
+      if (s.image && s.image.src) {
+        if (s.image instanceof HTMLVideoElement) {
+          const v = document.createElement('video');
+          v.src = s.image.src; v.loop = s.image.loop; v.muted = true; v.playsInline = true; v.crossOrigin = 'anonymous';
+          c.image = v;
+        } else {
+          const img = new Image();
+          img.src = s.image.src;
+          c.image = img;
+        }
+      }
+      out.set(name, c);
+    }
+    return out;
+  }
+
   // Drop a group's mapled state (used when un-grouping or removing the group).
   forgetGroup(name) {
     const g = this._groups.get(name);

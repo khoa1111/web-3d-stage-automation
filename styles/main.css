@@ -688,6 +688,50 @@ code {
 }
 .view-hint kbd { margin-right: 2px; }
 
+/* Scene selection HUD — bottom-left of the 3D view. */
+.scene-hud {
+  position: absolute; bottom: 12px; left: 12px;
+  display: flex; align-items: center; gap: 4px;
+  background: var(--bg-chrome);
+  border: 1px solid var(--border);
+  padding: 4px;
+  border-radius: var(--r-sm);
+  backdrop-filter: blur(6px);
+  z-index: 11;
+}
+.scene-hud .scene-btn,
+.scene-hud .scene-current {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  height: 26px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text);
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 120ms;
+}
+.scene-hud .scene-btn { width: 26px; }
+.scene-hud .scene-current { padding: 0 9px; font-size: 12px; font-weight: 600; }
+.scene-hud .scene-btn:hover,
+.scene-hud .scene-current:hover { background: var(--sel-soft); border-color: var(--border-md); }
+.scene-hud .scene-btn:disabled { opacity: 0.35; cursor: default; }
+.scene-current-wrap { position: relative; }
+.scene-menu {
+  position: absolute; bottom: calc(100% + 6px); left: 0;
+  min-width: 150px; max-height: 240px; overflow-y: auto;
+  list-style: none; margin: 0; padding: 4px;
+  background: var(--bg-chrome);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+}
+.scene-menu.hidden { display: none; }
+.scene-menu-item {
+  padding: 6px 9px; border-radius: 5px; font-size: 12px; cursor: pointer; color: var(--text);
+}
+.scene-menu-item:hover { background: var(--sel-soft); }
+.scene-menu-item.active { background: var(--accent-soft); color: var(--accent-2); font-weight: 600; }
+
 
 /* ============ 2D Editor toolbar ============ */
 .canvas2d-toolbar {
