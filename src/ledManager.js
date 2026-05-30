@@ -8,6 +8,7 @@
 
 import * as THREE from 'three';
 import { uid, ledColor, hslToHex } from './utils.js';
+import { unwrapModules } from './unwrap.js';
 
 const _bbox = new THREE.Box3();
 const _size = new THREE.Vector3();
@@ -448,6 +449,58 @@ export class LedManager extends EventTarget {
       led.map2d.rotation = 0;
     }
     this._emit('change');
+  }
+
+  // Shape-aware auto-align. Lays out each LED *group* independently using the
+  // unwrap engine (flat projection / curved / cylinder / dome / freeform),
+  // stacking the group blocks down the canvas. `shapeOverride` of 'auto' lets
+  // each group detect its own shape; any other value forces that algorithm.
+  // Returns a per-group report (shape + validation checks + cut edges).
+  autoAlignShapes(scale = 120, shapeOverride = 'auto') {
+    const groups = new Map();
+    for (const led of this.leds.values()) {
+      if (!led._mesh) continue; // skip orphans (stale world.*)
+      const g = led.group || '';
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g).push(led);
+    }
+
+    const report = { groups: [], cuts: [], ok: true, total: 0 };
+    let cursorY = 60;
+    const ORIGIN_X = 60, GAP = 40;
+
+    for (const [gname, leds] of groups) {
+      const modules = leds.map((l) => ({
+        id: l.id,
+        x: l.world.cx, y: l.world.cy, z: l.world.cz,
+        w: Math.max(8, l.realW * scale / 1000),
+        h: Math.max(8, l.realH * scale / 1000),
+      }));
+      let res;
+      try { res = unwrapModules(modules, { scale, shape: shapeOverride }); }
+      catch { continue; }
+
+      let blockH = 0;
+      for (const l of leds) {
+        const p = res.positions.get(l.id);
+        if (!p) continue;
+        l.map2d.x = ORIGIN_X + p.x;
+        l.map2d.y = cursorY + p.y;
+        l.map2d.w = p.w;
+        l.map2d.h = p.h;
+        l.map2d.rotation = 0;
+        blockH = Math.max(blockH, p.y + p.h);
+      }
+      const chk = res.report.checks;
+      report.groups.push({ group: gname, shape: res.shape, checks: chk, cuts: res.cuts.length, count: leds.length });
+      for (const edge of res.cuts) report.cuts.push(edge);
+      report.total += leds.length;
+      if (!chk.countOk || !chk.noOverlap) report.ok = false;
+      cursorY += blockH + GAP;
+    }
+
+    this._emit('change');
+    return report;
   }
 
   _allocate2dSlot(realWmm, realHmm) {

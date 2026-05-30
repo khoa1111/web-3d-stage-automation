@@ -485,15 +485,35 @@ $('#mapled-opacity').addEventListener('input', (e) => editor.setMapledOpacity(+e
 $('#auto-arrange').addEventListener('click', () => {
   if (!ledManager.list().length) { toast(t('toast.noLeds'), 'warn'); return; }
   undo.pushSnapshot('auto-arrange');
-  ledManager.autoArrangeFromWorld(120, 60, 60);
+  const shape = $('#shape-mode')?.value || 'auto';
+  const report = ledManager.autoAlignShapes(120, shape);
   // After re-positioning every LED, the previously fitted mapled is almost
   // certainly off the new layout — re-fit so the "Mask" preview and the 3D
   // overlay still cover every panel. autoFitMapled() is a no-op when the
   // active group has no mapled image.
   editor.autoFitMapled();
   editor.resetView();
-  toast(t('toast.aligned'), 'success');
+  reportAlign(report);
 });
+
+// Summarise the auto-align result: detected shapes, any cut edges, and whether
+// the validation checks (count / no-overlap) passed.
+function reportAlign(report) {
+  if (!report || !report.groups.length) { toast(t('toast.aligned'), 'success'); return; }
+  const shapes = [...new Set(report.groups.map((g) => g.shape))].join(', ');
+  const cuts = report.cuts.length;
+  const domeOverlap = report.groups.some((g) => g.shape === 'dome' && !g.checks.noOverlap);
+  let msg = t('toast.alignedShapes', { shapes });
+  if (cuts) msg += ' · ' + t('toast.alignCuts', { n: cuts });
+  if (report.ok && !domeOverlap) {
+    toast(msg, 'success');
+  } else if (domeOverlap) {
+    toast(msg + ' · ' + t('toast.alignDomeWarn'), 'warn');
+  } else {
+    toast(msg + ' · ' + t('toast.alignWarn'), 'warn');
+  }
+  console.info('[auto-align]', report);
+}
 $('#mapled-fit').addEventListener('click', () => {
   if (!editor.autoFitMapled()) {
     toast(t('toast.noLeds'), 'warn');
