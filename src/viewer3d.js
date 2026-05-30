@@ -51,6 +51,11 @@ export class Viewer3D extends EventTarget {
     this._wireframe = false;
     this._backface = true; // true = cull backfaces (FrontSide), default for imported single-sided geometry
 
+    // Highlight set: objects the user has clicked/marked in the 3D view as a
+    // *selection* (not yet LEDs). The "+LEDs" button converts these to LEDs.
+    this._highlight = new Set();        // THREE.Mesh
+    this._highlightOrig = new Map();    // mesh -> [emissive hex per material]
+
     this._bind();
     this._loop = this._loop.bind(this);
     this._lastFrame = performance.now();
@@ -286,6 +291,59 @@ export class Viewer3D extends EventTarget {
     }
   }
 
+  // ============ Highlight (pre-LED selection) ============
+  isHighlighted(mesh) { return this._highlight.has(mesh); }
+  getHighlightedMeshes() { return [...this._highlight]; }
+  hasHighlight() { return this._highlight.size > 0; }
+
+  _applyHighlightTint(mesh, on) {
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    if (on) {
+      if (!this._highlightOrig.has(mesh)) {
+        this._highlightOrig.set(mesh, mats.map((m) => (m && 'emissive' in m) ? m.emissive.getHex() : null));
+      }
+      mats.forEach((m) => { if (m && 'emissive' in m) m.emissive.setHex(0xff6a1f); });
+    } else {
+      const orig = this._highlightOrig.get(mesh);
+      mats.forEach((m, i) => { if (m && 'emissive' in m && orig?.[i] != null) m.emissive.setHex(orig[i]); });
+      this._highlightOrig.delete(mesh);
+    }
+  }
+
+  toggleHighlight(mesh, additive = false) {
+    if (!mesh) return;
+    if (!additive) {
+      // Clear everything except (possibly) the one we're toggling.
+      for (const m of [...this._highlight]) if (m !== mesh) { this._applyHighlightTint(m, false); this._highlight.delete(m); }
+    }
+    if (this._highlight.has(mesh)) { this._applyHighlightTint(mesh, false); this._highlight.delete(mesh); }
+    else { this._applyHighlightTint(mesh, true); this._highlight.add(mesh); }
+    this.dispatchEvent(new CustomEvent('highlight-changed'));
+    this.requestRender();
+  }
+
+  // Highlight every mesh under a node (used by the object tree).
+  highlightNode(node, additive = false) {
+    if (!additive) this.clearHighlight(true);
+    node.traverse((o) => { if (o.isMesh) { if (!this._highlight.has(o)) { this._applyHighlightTint(o, true); this._highlight.add(o); } } });
+    this.dispatchEvent(new CustomEvent('highlight-changed'));
+    this.requestRender();
+  }
+
+  clearHighlight(silent = false) {
+    if (!this._highlight.size) return;
+    for (const m of [...this._highlight]) this._applyHighlightTint(m, false);
+    this._highlight.clear();
+    if (!silent) this.dispatchEvent(new CustomEvent('highlight-changed'));
+    this.requestRender();
+  }
+
+  // ============ Visibility ============
+  setObjectVisible(node, visible) {
+    node.visible = !!visible;
+    this.requestRender();
+  }
+
   // ============ Picking ============
   _pointerToNDC(e) {
     const rect = this.renderer.domElement.getBoundingClientRect();
@@ -303,35 +361,53 @@ export class Viewer3D extends EventTarget {
 
   _handleClick(e) {
     const mesh = this._pickMesh(e);
+    const additive = e.shiftKey || e.ctrlKey || e.metaKey;
     if (!mesh) {
-      if (!e.shiftKey) this.ledManager.clearSelection();
+      // Empty space: clear both the highlight set and the LED selection.
+      if (!additive) { this.clearHighlight(); this.ledManager.clearSelection(); }
       return;
     }
-    const additive = e.shiftKey;
-    const ledGroup = this._findLedGroup(mesh);
 
-    if (e.ctrlKey || e.metaKey) {
-      // Ctrl+click toggles the whole group (or single mesh).
-      if (ledGroup) this.ledManager.toggleGroup(ledGroup);
-      else this.ledManager.toggleByMesh(mesh);
-    } else if (ledGroup) {
-      // Regular click on a mesh inside a LED-named group → add & select whole group.
-      this.ledManager.addGroup(ledGroup);
-      if (!additive) this.ledManager.selection.clear();
-      ledGroup.traverse((o) => {
-        if (o.isMesh) {
-          const led = this.ledManager.findByMesh(o.uuid);
-          if (led) this.ledManager.selection.add(led.id);
-        }
-      });
-      this.ledManager._emit('selection');
-    } else {
-      const led = this.ledManager.findByMesh(mesh.uuid) || this.ledManager.add(mesh);
-      if (led) {
-        if (additive) this.ledManager.toggleSelection(led.id);
-        else this.ledManager.select(led.id, false);
-      }
+    const led = this.ledManager.findByMesh(mesh.uuid);
+    if (led) {
+      // Already an LED → select it (highlighting an LED would be redundant).
+      if (additive) this.ledManager.toggleSelection(led.id);
+      else this.ledManager.select(led.id, false);
+      return;
     }
+
+    // Not an LED yet → highlight only. The "+LEDs" button converts the current
+    // highlight set into LEDs. This avoids accidentally marking objects as LEDs.
+    this.toggleHighlight(mesh, additive);
+  }
+
+  // Convert the current highlight set into LEDs (batched + selected).
+  addHighlightedAsLeds() {
+    const meshes = [...this._highlight];
+    if (!meshes.length) return [];
+    // Remove the highlight tint FIRST so add() captures each mesh's true
+    // original material/emissive (otherwise LEDs would inherit the orange tint).
+    for (const m of meshes) this._applyHighlightTint(m, false);
+    this._highlight.clear();
+
+    const added = [];
+    this.ledManager._inBatchAdd = true;
+    this.ledManager.beginBatch();
+    try {
+      this.ledManager.selection.clear();
+      for (const mesh of meshes) {
+        const r = this.ledManager.findByMesh(mesh.uuid) || this.ledManager.add(mesh);
+        if (r) { added.push(r); this.ledManager.selection.add(r.id); }
+      }
+    } finally {
+      this.ledManager.endBatch();
+      this.ledManager._inBatchAdd = false;
+    }
+    this.ledManager._emit('change');
+    this.ledManager._emit('selection');
+    this.dispatchEvent(new CustomEvent('highlight-changed'));
+    this.requestRender();
+    return added;
   }
 
   // Walk up the ancestor chain from mesh to find the innermost Group whose

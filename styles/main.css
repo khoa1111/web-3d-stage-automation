@@ -555,6 +555,29 @@ code {
   border-color: rgba(234,95,40,0.30);
 }
 
+/* Per-object show/hide button in the tree. */
+.tree-item .obj-vis {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 22px; height: 20px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--muted);
+  border-radius: 6px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 120ms;
+}
+.tree-item .obj-vis svg { width: 13px; height: 13px; opacity: 0.85; }
+.tree-item .obj-vis:hover { border-color: var(--border-md); color: var(--text); }
+.tree-item .obj-vis.is-hidden { color: var(--warn); }
+
+/* Highlighted (pre-LED selection) and hidden object rows. */
+.tree-item.is-highlight {
+  background: rgba(234,95,40,0.14);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.tree-item.is-objhidden .obj-name { opacity: 0.45; text-decoration: line-through; }
+
 /* LED list */
 .led-item { padding: 7px 8px; }
 .led-item.locked .led-name { opacity: 0.6; }

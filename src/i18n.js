@@ -42,9 +42,14 @@ const DICT = {
 
     'search.objects': 'Tìm theo tên…',
     'btn.autodetect': 'Tự nhận diện LED',
+    'btn.addLeds': '+LED',
+    'btn.addLeds.title': 'Đánh dấu các đối tượng đang tô sáng thành LED',
     'btn.clearAll': 'Xóa tất cả',
     'btn.groupSelected': 'Tạo nhóm',
     'btn.groupSelected.title': 'Gán các LED đang chọn vào một nhóm',
+    'obj.hide.title': 'Ẩn đối tượng (3D và 2D)',
+    'obj.show.title': 'Hiện đối tượng (3D và 2D)',
+    'group.mapled.title': 'Chọn tệp Mapled / Ảnh / Video để nhập',
     'group.lock.title': 'Khóa cả nhóm',
     'group.unlock.title': 'Mở khóa cả nhóm',
     'group.overlay.show.title': 'Hiện phủ Mapled (ẩn các tấm LED của nhóm này)',
@@ -113,7 +118,7 @@ const DICT = {
     '3d.right': 'Phải',
     '3d.iso': 'ISO',
 
-    'hint.3d': '<kbd>Bấm</kbd> đánh dấu LED · <kbd>Ctrl+Bấm</kbd> bật/tắt · <kbd>Shift+Bấm</kbd> thêm chọn · <kbd>Kéo</kbd> xoay · <kbd>Cuộn</kbd> phóng',
+    'hint.3d': '<kbd>Bấm</kbd> tô sáng · <kbd>Shift/Ctrl</kbd> chọn nhiều · <kbd>+LED</kbd> đánh dấu · <kbd>Kéo</kbd> xoay · <kbd>Cuộn</kbd> phóng',
     'hint.2d': '<kbd>H</kbd> kéo nền · <kbd>M</kbd> di chuyển · <kbd>R</kbd> xoay 90° · <kbd>Del</kbd> xóa · <kbd>Cuộn</kbd> phóng',
 
     'stat.leds': 'Số LED',
@@ -160,6 +165,8 @@ const DICT = {
     'toast.alignDomeWarn': 'vòm có thể chồng lấn gần đỉnh',
     'toast.fitted': 'Đã khớp Mapled với vùng các LED',
     'toast.noLeds': 'Chưa có LED để sắp xếp',
+    'toast.noHighlight': 'Chưa tô sáng đối tượng nào trong khung 3D',
+    'toast.ledsAdded': 'Đã thêm {n} LED',
     'toast.import3dFirst': 'Hãy nhập mô hình 3D trước',
     'toast.detected': 'Đã tự nhận diện {n} bảng LED',
     'toast.detected.none': 'Không tìm thấy LED theo tên hoặc kích thước. Hãy bấm thủ công vào các bảng trong khung 3D.',
@@ -230,7 +237,12 @@ const DICT = {
 
     'search.objects': 'Search by name…',
     'btn.autodetect': 'Auto-detect LEDs',
+    'btn.addLeds': '+LEDs',
+    'btn.addLeds.title': 'Mark highlighted objects as LEDs',
     'btn.clearAll': 'Clear all',
+    'obj.hide.title': 'Hide object (3D and 2D)',
+    'obj.show.title': 'Show object (3D and 2D)',
+    'group.mapled.title': 'Select Mapled / Image / Video file to import',
     'btn.groupSelected': 'Group selected',
     'btn.groupSelected.title': 'Assign currently-selected LEDs to a group',
     'group.lock.title': 'Lock entire group',
@@ -297,7 +309,7 @@ const DICT = {
     '3d.overlay.title': 'Project mapled onto 3D LED panels',
     '3d.front': 'F', '3d.top': 'T', '3d.left': 'L', '3d.right': 'R', '3d.iso': 'ISO',
 
-    'hint.3d': '<kbd>Click</kbd> mark LED · <kbd>Ctrl+Click</kbd> toggle · <kbd>Shift+Click</kbd> add · <kbd>Drag</kbd> orbit · <kbd>Scroll</kbd> zoom',
+    'hint.3d': '<kbd>Click</kbd> highlight · <kbd>Shift/Ctrl</kbd> multi · <kbd>+LEDs</kbd> mark · <kbd>Drag</kbd> orbit · <kbd>Scroll</kbd> zoom',
     'hint.2d': '<kbd>H</kbd> pan · <kbd>M</kbd> move · <kbd>R</kbd> rotate 90° · <kbd>Del</kbd> remove · <kbd>Scroll</kbd> zoom',
 
     'stat.leds': 'LED Panels',
@@ -344,6 +356,8 @@ const DICT = {
     'toast.alignDomeWarn': 'dome may overlap near apex',
     'toast.fitted': 'Fitted mapled to LED area',
     'toast.noLeds': 'No LEDs to arrange',
+    'toast.noHighlight': 'No objects highlighted in the 3D view',
+    'toast.ledsAdded': 'Added {n} LED(s)',
     'toast.import3dFirst': 'Import a 3D model first',
     'toast.detected': 'Auto-detected {n} LED panels',
     'toast.detected.none': 'No LED objects found by name or size. Click panels manually in the 3D view.',

@@ -132,6 +132,17 @@ $('#file-mapled').addEventListener('change', async (e) => {
   await loadMapledFile(file);
 });
 
+// Open a file picker scoped to a specific LED group: switch to that group so
+// the loaded image/video is assigned to it, then trigger the hidden input.
+function importMapledForGroup(groupName) {
+  editor.setActiveGroup(groupName);
+  const dd = $('#group-active');
+  if (dd) dd.value = groupName;
+  const input = $('#file-mapled');
+  input.value = '';
+  input.click();
+}
+
 async function loadMapledFile(file) {
   if (file.type.startsWith('video/') || /\.(mp4|webm|mov|m4v|ogv)$/i.test(file.name)) {
     const url = URL.createObjectURL(file);
@@ -398,6 +409,19 @@ $('#btn-clear-led').addEventListener('click', () => {
     for (const led of ledManager.list()) ledManager.remove(led.id);
   });
   ledManager._inBatchAdd = false;
+});
+
+// +LEDs: convert the objects currently highlighted in the 3D view into LEDs.
+const addLedsBtn = $('#btn-add-leds');
+addLedsBtn.addEventListener('click', () => {
+  if (!viewer.hasHighlight()) { toast(t('toast.noHighlight'), 'warn'); return; }
+  undo.pushSnapshot('add-led');
+  const added = viewer.addHighlightedAsLeds();
+  if (added.length) toast(t('toast.ledsAdded', { n: added.length }), 'success');
+});
+// Enable the button only while something is highlighted.
+viewer.addEventListener('highlight-changed', () => {
+  addLedsBtn.disabled = !viewer.hasHighlight();
 });
 
 // ============ 3D camera presets ============
@@ -745,4 +769,4 @@ sections.startAutoSave();
 sections.maybeOfferRestore();
 
 // Expose for debugging and for the UI's internal handlers (lock toggle uses it).
-window.__app = { ledManager, viewer, editor, ui, undo, sections, utils: { toast } };
+window.__app = { ledManager, viewer, editor, ui, undo, sections, importMapledForGroup, utils: { toast } };
