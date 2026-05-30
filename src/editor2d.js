@@ -53,8 +53,13 @@ export class Editor2D extends EventTarget {
     this._mode = null;
     this._dragOrigin = null;
     this._dragLed = null;
+    this._dragGroup = null;   // [{led, x0, y0}] for moving a multi-selection together
     this._dragStart = null;
     this._lastPointer = null;
+    this._marquee = null;     // { wx0, wy0, wx1, wy1, additive, base, moved }
+
+    // Solo: when on, only the active group's LEDs are shown (default on).
+    this._solo = true;
 
     this._mapledEmitTimer = 0;
 
@@ -300,6 +305,43 @@ export class Editor2D extends EventTarget {
     return this.ledManager.list().filter(l => (l.group || '') === this.activeGroup);
   }
 
+  setSolo(on) {
+    this._solo = !!on;
+    this.render();
+    this.dispatchEvent(new CustomEvent('solo-changed', { detail: this._solo }));
+  }
+  getSolo() { return this._solo; }
+
+  // LEDs that should be drawn: skips object-hierarchy-hidden LEDs, and (when
+  // Solo is on and a specific group is active) anything outside that group.
+  _visibleLeds() {
+    const solo = this._solo && this.activeGroup !== GROUP_ALL;
+    return this.ledManager.list().filter((led) => {
+      if (led.hidden) return false;
+      if (solo && (led.group || '') !== this.activeGroup) return false;
+      return true;
+    });
+  }
+
+  // LEDs whose bounding box intersects a world-space rectangle, respecting the
+  // same interactivity rules as hit-testing (active group, locks, visibility).
+  _ledsInRect(x0, y0, x1, y1) {
+    const xa = Math.min(x0, x1), xb = Math.max(x0, x1);
+    const ya = Math.min(y0, y1), yb = Math.max(y0, y1);
+    const solo = this._solo && this.activeGroup !== GROUP_ALL;
+    const out = [];
+    for (const led of this.ledManager.list()) {
+      if (led.locked || led.hidden) continue;
+      if (this.activeGroup !== GROUP_ALL && (led.group || '') !== this.activeGroup) continue;
+      if (solo && (led.group || '') !== this.activeGroup) continue;
+      const cs = this._ledCorners(led);
+      let lx0 = Infinity, ly0 = Infinity, lx1 = -Infinity, ly1 = -Infinity;
+      for (const c of cs) { lx0 = Math.min(lx0, c.x); ly0 = Math.min(ly0, c.y); lx1 = Math.max(lx1, c.x); ly1 = Math.max(ly1, c.y); }
+      if (lx1 >= xa && lx0 <= xb && ly1 >= ya && ly0 <= yb) out.push(led);
+    }
+    return out;
+  }
+
   // ============ Hit-testing ============
   _hitTest(wx, wy) {
     if (this._tool === 'mapled') return this._hitTestMapled(wx, wy);
@@ -451,9 +493,16 @@ export class Editor2D extends EventTarget {
       return;
     }
 
-    // Empty canvas just clears selection.
+    // Empty canvas (select tool): begin a marquee rubber-band selection. A
+    // plain click without drag falls through to clearing the selection on up.
     if (!hit) {
-      if (!e.shiftKey) this.ledManager.clearSelection();
+      this._mode = 'marquee';
+      this._marquee = {
+        wx0: w.x, wy0: w.y, wx1: w.x, wy1: w.y,
+        additive: e.shiftKey,
+        base: new Set(this.ledManager.selection),
+        moved: false,
+      };
       return;
     }
 
@@ -469,6 +518,16 @@ export class Editor2D extends EventTarget {
       x: m.x, y: m.y, w: m.w, h: m.h, rotation: m.rotation,
       worldDown: w,
     };
+    // For a body drag, capture the origin of every selected LED so the whole
+    // selection moves together (resize / rotate stay single-LED).
+    if (hit.kind === 'drag') {
+      this._dragGroup = [...this.ledManager.selection]
+        .map((id) => this.ledManager.get(id))
+        .filter((l) => l && !l.locked)
+        .map((l) => ({ led: l, x0: l.map2d.x, y0: l.map2d.y }));
+    } else {
+      this._dragGroup = null;
+    }
   }
 
   _onMove(e) {
@@ -489,6 +548,19 @@ export class Editor2D extends EventTarget {
 
     const w = this._toWorld(px, py);
 
+    if (this._mode === 'marquee') {
+      const mq = this._marquee;
+      mq.wx1 = w.x; mq.wy1 = w.y;
+      if (Math.abs(mq.wx1 - mq.wx0) > 2 / this.viewScale || Math.abs(mq.wy1 - mq.wy0) > 2 / this.viewScale) mq.moved = true;
+      // Live preview: base selection ∪ LEDs inside the rectangle.
+      const inside = this._ledsInRect(mq.wx0, mq.wy0, mq.wx1, mq.wy1);
+      this.ledManager.selection.clear();
+      if (mq.additive) for (const id of mq.base) this.ledManager.selection.add(id);
+      for (const led of inside) this.ledManager.selection.add(led.id);
+      this.ledManager._emit('selection');
+      return;
+    }
+
     if (this._mode === 'mapled-drag' || this._mode.startsWith('mapled-resize-')) {
       this._applyMapledTransform(w);
       this.render();
@@ -503,8 +575,17 @@ export class Editor2D extends EventTarget {
     if (this._mode === 'drag') {
       const dx = w.x - this._dragOrigin.worldDown.x;
       const dy = w.y - this._dragOrigin.worldDown.y;
-      m.x = this._snap(this._dragOrigin.x + dx);
-      m.y = this._snap(this._dragOrigin.y + dy);
+      // Snap the primary LED, then apply the same delta to the rest of the
+      // selection so the group moves together and stays relatively aligned.
+      const nx = this._snap(this._dragOrigin.x + dx);
+      const ny = this._snap(this._dragOrigin.y + dy);
+      const adx = nx - this._dragOrigin.x;
+      const ady = ny - this._dragOrigin.y;
+      if (this._dragGroup && this._dragGroup.length > 1) {
+        for (const g of this._dragGroup) { g.led.map2d.x = g.x0 + adx; g.led.map2d.y = g.y0 + ady; }
+      } else {
+        m.x = nx; m.y = ny;
+      }
     } else if (this._mode === 'rotate') {
       const cx = this._dragOrigin.x + this._dragOrigin.w / 2;
       const cy = this._dragOrigin.y + this._dragOrigin.h / 2;
@@ -615,8 +696,15 @@ export class Editor2D extends EventTarget {
 
   _onUp(e) {
     try { this.canvas.releasePointerCapture(e.pointerId); } catch {}
+    // Finish a marquee: a click without drag clears the selection (unless additive).
+    if (this._mode === 'marquee') {
+      const mq = this._marquee;
+      if (mq && !mq.moved && !mq.additive) this.ledManager.clearSelection();
+      this._marquee = null;
+    }
     this._mode = null;
     this._dragLed = null;
+    this._dragGroup = null;
     this._dragOrigin = null;
     this._dragStart = null;
     this.container.classList.remove('panning');
@@ -753,7 +841,8 @@ export class Editor2D extends EventTarget {
       ctx.lineWidth = 1 / this.viewScale;
       ctx.strokeRect(cur.x, cur.y, sz.w * cur.scale, sz.h * cur.scale);
     }
-    for (const led of this.ledManager.list()) this._drawLed(led, {});
+    for (const led of this._visibleLeds()) this._drawLed(led, {});
+    this._drawMarquee();
   }
 
   _renderPreviewMode(W, H) {
@@ -772,7 +861,7 @@ export class Editor2D extends EventTarget {
       const y0 = -this.viewTy / this.viewScale;
       const wW = W / this.viewScale, wH = H / this.viewScale;
       path.rect(x0, y0, wW, wH);
-      for (const led of this.ledManager.list()) {
+      for (const led of this._visibleLeds()) {
         const cs = this._ledCorners(led);
         path.moveTo(cs[0].x, cs[0].y);
         path.lineTo(cs[1].x, cs[1].y);
@@ -784,7 +873,24 @@ export class Editor2D extends EventTarget {
       ctx.fill(path, 'evenodd');
     }
 
-    for (const led of this.ledManager.list()) this._drawLed(led, { borderOnly: true });
+    for (const led of this._visibleLeds()) this._drawLed(led, { borderOnly: true });
+  }
+
+  // Dashed rubber-band rectangle for marquee selection.
+  _drawMarquee() {
+    const mq = this._marquee;
+    if (!mq || !mq.moved) return;
+    const ctx = this.ctx;
+    const x = Math.min(mq.wx0, mq.wx1), y = Math.min(mq.wy0, mq.wy1);
+    const w = Math.abs(mq.wx1 - mq.wx0), h = Math.abs(mq.wy1 - mq.wy0);
+    ctx.save();
+    ctx.fillStyle = 'rgba(129,172,255,0.12)';
+    ctx.strokeStyle = 'rgba(129,172,255,0.9)';
+    ctx.lineWidth = 1 / this.viewScale;
+    ctx.setLineDash([5 / this.viewScale, 3 / this.viewScale]);
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeRect(x, y, w, h);
+    ctx.restore();
   }
 
   _drawMapledHandles() {

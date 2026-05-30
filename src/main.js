@@ -523,6 +523,15 @@ $('#mapled-fit').addEventListener('click', () => {
 });
 $('#reset-2d').addEventListener('click', () => editor.resetView());
 
+// Solo: show only the active group's LEDs in the 2D editor (default on).
+const soloBtn = $('#toggle-solo');
+soloBtn.classList.toggle('active', editor.getSolo());
+soloBtn.addEventListener('click', () => {
+  const on = !soloBtn.classList.contains('active');
+  soloBtn.classList.toggle('active', on);
+  editor.setSolo(on);
+});
+
 // Tool toggle.
 const toolSelectBtn = $('#tool-select'), toolPanBtn = $('#tool-pan'), toolMapledBtn = $('#tool-mapled');
 toolSelectBtn.addEventListener('click', () => switchTool('select'));
