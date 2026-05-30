@@ -220,20 +220,24 @@ export class UI {
 
       const header = document.createElement('li');
       header.className = 'led-group-header' + (collapsed ? ' collapsed' : '');
-      // Right-side toggles (lock / overlay / ungroup). Hidden for the "Ungrouped" pseudo-group.
+      // Mapled import is available for every bucket (including "Ungrouped") so
+      // there is always a visible opener for the file picker. Lock / overlay /
+      // ungroup are real-group only.
+      const mapledBtn = `
+        <button class="grp-btn grp-mapled" title="${escAttr(t('group.mapled.title'))}">
+          ${_mapledIcon()}
+        </button>`;
       const toggles = isReal ? `
         <button class="grp-btn grp-lock ${allLocked ? 'is-locked' : ''}" title="${escAttr(t(allLocked ? 'group.unlock.title' : 'group.lock.title'))}">
           ${_lockIcon(allLocked)}
         </button>
-        <button class="grp-btn grp-mapled" title="${escAttr(t('group.mapled.title'))}">
-          ${_mapledIcon()}
-        </button>
+        ${mapledBtn}
         <button class="grp-btn grp-overlay ${overlayHidden ? 'is-hidden' : ''}" title="${escAttr(t(overlayHidden ? 'group.overlay.show.title' : 'group.overlay.hide.title'))}">
           ${_eyeIcon(!overlayHidden)}
         </button>
         <button class="grp-btn grp-ungroup" title="${escAttr(t('group.ungroup.title'))}">
           ${_ungroupIcon()}
-        </button>` : '';
+        </button>` : mapledBtn;
 
       header.innerHTML = `
         <span class="led-group-caret">▾</span>
@@ -257,18 +261,19 @@ export class UI {
         this.renderLedList();
       });
 
+      // Mapled import button is present on every header (incl. "Ungrouped").
+      const mapBtn = header.querySelector('.grp-mapled');
+      mapBtn?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        window.__app?.importMapledForGroup?.(groupName);
+      });
+
       if (isReal) {
         const lockBtn = header.querySelector('.grp-lock');
         lockBtn?.addEventListener('click', (e) => {
           e.stopPropagation();
           window.__app?.undo?.pushSnapshot('group-lock');
           this.ledManager.setGroupLocked(groupName, !allLocked);
-        });
-
-        const mapBtn = header.querySelector('.grp-mapled');
-        mapBtn?.addEventListener('click', (e) => {
-          e.stopPropagation();
-          window.__app?.importMapledForGroup?.(groupName);
         });
 
         const eyeBtn = header.querySelector('.grp-overlay');
