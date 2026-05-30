@@ -592,12 +592,14 @@ export class Editor2D extends EventTarget {
       const mq = this._marquee;
       mq.wx1 = w.x; mq.wy1 = w.y;
       if (Math.abs(mq.wx1 - mq.wx0) > 2 / this.viewScale || Math.abs(mq.wy1 - mq.wy0) > 2 / this.viewScale) mq.moved = true;
-      // Live preview: base selection ∪ LEDs inside the rectangle.
+      // Live preview: base selection ∪ LEDs inside the rectangle. Update the
+      // selection set silently and only re-draw the canvas — the full UI
+      // rebuild (LED list / props) is deferred to pointerup to stay smooth.
       const inside = this._ledsInRect(mq.wx0, mq.wy0, mq.wx1, mq.wy1);
       this.ledManager.selection.clear();
       if (mq.additive) for (const id of mq.base) this.ledManager.selection.add(id);
       for (const led of inside) this.ledManager.selection.add(led.id);
-      this.ledManager._emit('selection');
+      this.render();
       return;
     }
 
@@ -740,6 +742,7 @@ export class Editor2D extends EventTarget {
     if (this._mode === 'marquee') {
       const mq = this._marquee;
       if (mq && !mq.moved && !mq.additive) this.ledManager.clearSelection();
+      else this.ledManager._emit('selection'); // commit the marquee selection to the UI
       this._marquee = null;
     }
     this._mode = null;
