@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Admin — Stage LED Mapping</title>
+  <link rel="icon" type="image/svg+xml" href="./assets/FS_wth_favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Condensed:wght@600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles/main.css" />
+  <style>
+    body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--font-sans); }
+    .admin-wrap { max-width: 1040px; margin: 0 auto; padding: 28px 20px 80px; }
+    .admin-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
+    .admin-head h1 { font-family: var(--font-condensed); font-size: 26px; margin: 0; letter-spacing: .02em; }
+    .admin-head .sub { color: var(--muted); font-size: 12px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: var(--r-md); padding: 18px 18px; margin-bottom: 22px; }
+    .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--text-2); margin: 0 0 14px; }
+    label.field { display: flex; flex-direction: column; gap: 6px; font-size: 12px; margin-bottom: 12px; }
+    label.field span { color: var(--muted); }
+    input[type=text], input[type=password], input[type=file] {
+      background: rgba(0,0,0,.25); border: 1px solid var(--border-md); color: var(--text);
+      padding: 9px 11px; border-radius: var(--r-sm); font-size: 13px; font-family: inherit;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+    td .row-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+    .btn-sm { padding: 4px 9px; font-size: 12px; }
+    .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; }
+    .pill.on  { background: rgba(47,143,90,.18); color: #74d39e; }
+    .pill.off { background: rgba(200,59,59,.18); color: #ec8a8a; }
+    a.slug-link { color: var(--sel); text-decoration: none; }
+    a.slug-link:hover { text-decoration: underline; }
+    .stat-grid { display: flex; gap: 24px; flex-wrap: wrap; }
+    .stat { min-width: 120px; }
+    .stat .n { font-family: var(--font-condensed); font-size: 30px; line-height: 1; }
+    .stat .l { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; margin-top: 4px; }
+    .chart { width: 100%; height: 140px; margin-top: 14px; }
+    .muted { color: var(--muted); }
+    .hidden { display: none !important; }
+    .login-box { max-width: 360px; margin: 80px auto; }
+    .err { color: #ec8a8a; font-size: 12px; min-height: 16px; }
+  </style>
+</head>
+<body>
+  <div id="login" class="admin-wrap hidden">
+    <div class="card login-box">
+      <h2>Admin sign in</h2>
+      <label class="field"><span>Username</span><input id="login-user" type="text" autocomplete="username" /></label>
+      <label class="field"><span>Password</span><input id="login-pass" type="password" autocomplete="current-password" /></label>
+      <div class="err" id="login-err"></div>
+      <button id="login-btn" class="btn btn-primary" style="width:100%; margin-top:8px">Sign in</button>
+    </div>
+  </div>
+
+  <div id="panel" class="admin-wrap hidden">
+    <div class="admin-head">
+      <div>
+        <h1>Stage Saves — Admin</h1>
+        <div class="sub">Manage published projects · <a class="slug-link" href="/">open editor</a></div>
+      </div>
+      <button id="logout-btn" class="btn btn-sm">Sign out</button>
+    </div>
+
+    <div class="card">
+      <h2>Overview</h2>
+      <div class="stat-grid">
+        <div class="stat"><div class="n" id="stat-saves">–</div><div class="l">Saves</div></div>
+        <div class="stat"><div class="n" id="stat-views">–</div><div class="l">Total views</div></div>
+      </div>
+      <svg class="chart" id="chart" viewBox="0 0 600 140" preserveAspectRatio="none"></svg>
+      <div class="muted" style="font-size:11px">Views per day (last 30 days)</div>
+    </div>
+
+    <div class="card">
+      <h2>Saved projects</h2>
+      <table>
+        <thead>
+          <tr><th>Slug</th><th>Name</th><th>Status</th><th>Size</th><th>Views</th><th>Updated</th><th></th></tr>
+        </thead>
+        <tbody id="saves-body"></tbody>
+      </table>
+      <div id="saves-empty" class="muted" style="padding:10px 2px">No saves yet.</div>
+    </div>
+
+    <div class="card">
+      <h2>Upload a project file</h2>
+      <p class="muted" style="font-size:12px; margin-top:0">Pick a <code>.fsp</code> file and (optionally) its asset files. The slug becomes the public link.</p>
+      <label class="field"><span>Name</span><input id="up-name" type="text" /></label>
+      <label class="field"><span>Slug</span><input id="up-slug" type="text" placeholder="saved-01" /></label>
+      <label class="field"><span>Project file (.fsp)</span><input id="up-fsp" type="file" accept=".fsp,.json,application/json" /></label>
+      <label class="field"><span>Asset files (model, images, videos) — optional</span><input id="up-assets" type="file" multiple /></label>
+      <div class="err" id="up-err"></div>
+      <button id="up-btn" class="btn btn-primary">Upload</button>
+    </div>
+  </div>
+
+  <div id="toast-host" class="toast-host"></div>
+  <script type="module" src="./src/admin.js"></script>
+</body>
+</html>

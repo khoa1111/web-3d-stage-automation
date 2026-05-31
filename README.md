@@ -20,6 +20,7 @@ Dự án là một trang web tĩnh, chạy hoàn toàn trên trình duyệt — 
 - **Mapled hỗ trợ ảnh và video**: chế độ **Preview** chiếu video lên các tấm LED, có **Mask** để tô tối khu vực ngoài LED.
 - **Undo Ctrl+Z / Cmd+Z** (lưu 5 bước gần nhất).
 - **Lưu / Mở dự án trong trình duyệt** (localStorage), tự động lưu phiên hiện tại để mở lại sau.
+- **Lưu nâng cao** (Ctrl/Cmd+click nút Lưu): xuất bản dự án + asset lên Cloudflare để mở qua link công khai `/<slug>`, kèm trang **Admin** quản lý & thống kê lượt xem (xem mục 7).
 - **Tự động chiếu vị trí 2D từ 3D**.
 - **Tính toán pixel** theo pixel pitch (mm) và kích thước thật (mm).
 - **Drag & drop**: thả file 3D / ảnh / video vào trang là tự động xử lý.
@@ -128,4 +129,58 @@ Mỗi dự án lưu dưới khoá `fs.stage.project.<encodedName>`. Phiên hiệ
 - Three.js được nạp qua CDN (`unpkg.com/three@0.161.0`). Có thể chuyển sang bản tự host bằng cách đổi `importmap` trong `index.html`.
 - Canvas 2D dùng `devicePixelRatio` để render sắc nét trên màn hình HiDPI.
 - Pixel resolution được tính lại tự động từ `realW / pixelPitch`. Khi user resize tấm LED bằng tay trong 2D, kích thước thật cũng được suy ra theo tỷ lệ 100 px = 1 m (mặc định của canvas).
-- Không có dependency npm — toàn bộ là static HTML/CSS/JS, deploy được lên GitHub Pages, S3, Netlify, v.v…
+- Không có dependency npm cho phần frontend — toàn bộ là static HTML/CSS/JS. Có thể deploy lên GitHub Pages, S3, Netlify… nhưng tính năng **Lưu nâng cao** (mục 7) cần backend Cloudflare.
+
+---
+
+## 7. Lưu nâng cao + trang Admin (Cloudflare)
+
+Ngoài việc tải file `.fsp` về máy, dự án có thể **xuất bản (publish)** lên kho lưu trữ dùng chung để mở qua link công khai dạng `https://stage-preview.felic.studio/saved-01`.
+
+- **Xuất bản:** **Ctrl/Cmd + click** vào nút **💾 Lưu dự án** (hoặc `Ctrl+Shift+S`). Nhập tên + slug, dự án và toàn bộ asset (model 3D, ảnh/video từng nhóm) sẽ được lưu lên server. File `.fsp` được lưu gọn (lean) còn asset lưu tách riêng — không nhúng base64.
+- **Mở link:** truy cập `/<slug>` (vd `/saved-01`) sẽ tự động tải editor kèm dự án + asset.
+- **Trang Admin:** `/admin` — đăng nhập bằng tài khoản admin để:
+  - Xem danh sách dự án (bật/tắt, đổi tên, đổi slug, xoá — xoá sẽ gỡ luôn file trong R2).
+  - Tải lên thủ công một file `.fsp` (+ asset) để tạo save mới.
+  - Xem **biểu đồ lượt xem theo ngày** và tổng quan.
+
+### Kiến trúc
+
+| Thành phần | Vai trò |
+|---|---|
+| **Cloudflare Pages** | Phục vụ frontend tĩnh (repo này) |
+| **Pages Functions** (`functions/`) | API + định tuyến `/<slug>` |
+| **R2** (`BUCKET`) | Lưu `project.fsp` + file asset theo prefix `saves/<slug>/` |
+| **D1** (`DB`) | Metadata save + bảng `usage_events` (lượt xem) |
+| Secrets | `ADMIN_USER`, `ADMIN_PASSWORD_HASH`, `SESSION_SECRET` |
+
+### Triển khai lần đầu
+
+```bash
+# 1. Tạo tài nguyên
+wrangler r2 bucket create stage-assets
+wrangler d1 create stage-saves          # dán database_id trả về vào wrangler.toml
+wrangler d1 execute stage-saves --file schema.sql
+
+# 2. Đặt secrets
+wrangler pages secret put ADMIN_USER                # vd: admin
+node scripts/hash-password.mjs 'mật-khẩu-của-bạn'   # in ra chuỗi hash
+wrangler pages secret put ADMIN_PASSWORD_HASH       # dán chuỗi hash trên
+wrangler pages secret put SESSION_SECRET            # chuỗi ngẫu nhiên dài
+
+# 3. Kết nối repo với Cloudflare Pages (build command: none, output dir: .)
+#    rồi thêm domain stage-preview.felic.studio trong dashboard Pages.
+```
+
+### Chạy thử local
+
+```bash
+# .dev.vars (đã gitignore) chứa secrets cho local:
+#   ADMIN_USER=admin
+#   ADMIN_PASSWORD_HASH=<output của hash-password.mjs>
+#   SESSION_SECRET=local-dev-secret
+wrangler d1 execute stage-saves --local --file schema.sql
+wrangler pages dev . --port 8788
+```
+
+> Migrate từ GitHub Pages: domain `stage-preview.felic.studio` được cấu hình lại trong dashboard Cloudflare Pages; file `CNAME` của GitHub Pages không còn cần thiết.

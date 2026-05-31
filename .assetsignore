@@ -1,0 +1,17 @@
+.wrangler
+.wrangler/
+.git
+.git/
+.dev.vars
+.dev.vars*
+node_modules
+node_modules/
+*.log
+*.toml
+*.jsonc
+schema.sql
+scripts/
+functions/
+worker.js
+README.md
+saves/.gitkeep
