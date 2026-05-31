@@ -700,7 +700,7 @@ code {
 /* 3D view floating toolbar */
 .view-toolbar {
   position: absolute; top: 12px; left: 12px;
-  display: flex; gap: 3px;
+  display: flex; gap: 3px; align-items: center; flex-wrap: wrap;
   background: var(--bg-chrome);
   border: 1px solid var(--border);
   padding: 4px;
