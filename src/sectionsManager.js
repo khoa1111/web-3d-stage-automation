@@ -359,6 +359,7 @@ export class SectionsManager {
         x: g.x, y: g.y, scale: g.scale,
         opacity: g.opacity,
         overlayHidden: !!g.overlayHidden,
+        flipH: !!g.flipH, flipV: !!g.flipV, rotation: g.rotation || 0,
         hasMedia: !!g.image,
       };
     }
@@ -382,6 +383,7 @@ export class SectionsManager {
         ent.scale = g.scale ?? ent.scale;
         ent.opacity = g.opacity ?? ent.opacity;
         ent.overlayHidden = !!g.overlayHidden;
+        ent.flipH = !!g.flipH; ent.flipV = !!g.flipV; ent.rotation = g.rotation || 0;
       }
       if (snap.view.mapledPos) this.editor.mapled = snap.view.mapledPos;
       if (snap.view.opacity != null) this.editor.mapledOpacity = snap.view.opacity;

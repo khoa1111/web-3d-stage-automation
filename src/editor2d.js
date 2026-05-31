@@ -74,7 +74,7 @@ export class Editor2D extends EventTarget {
   // ============ Per-group mapled accessors ============
   _ensureGroup(name) {
     if (!this._groups.has(name)) {
-      this._groups.set(name, { image: null, x: 60, y: 60, scale: 1, opacity: 0.6, overlayHidden: false, flipH: false, flipV: false });
+      this._groups.set(name, { image: null, x: 60, y: 60, scale: 1, opacity: 0.6, overlayHidden: false, flipH: false, flipV: false, rotation: 0 });
     }
     return this._groups.get(name);
   }
@@ -105,7 +105,7 @@ export class Editor2D extends EventTarget {
   static cloneGroupsMap(src) {
     const out = new Map();
     for (const [name, s] of src.entries()) {
-      const c = { x: s.x, y: s.y, scale: s.scale, opacity: s.opacity, overlayHidden: s.overlayHidden, flipH: !!s.flipH, flipV: !!s.flipV, _sourceFile: s._sourceFile, image: null };
+      const c = { x: s.x, y: s.y, scale: s.scale, opacity: s.opacity, overlayHidden: s.overlayHidden, flipH: !!s.flipH, flipV: !!s.flipV, rotation: s.rotation || 0, _sourceFile: s._sourceFile, image: null };
       if (s.image && s.image.src) {
         if (s.image instanceof HTMLVideoElement) {
           const v = document.createElement('video');
@@ -360,6 +360,16 @@ export class Editor2D extends EventTarget {
     if (this._tool === 'mapled') return 'mapled';
     if (this.ledManager.selection.size > 0) return 'leds';
     return 'mapled';
+  }
+
+  // Rotate the active group's mapled image/video by `rad` (default 90°).
+  rotateMapled(rad = Math.PI / 2) {
+    const g = this._currentMapled();
+    if (!g || !g.image) return false;
+    g.rotation = ((g.rotation || 0) + rad) % (Math.PI * 2);
+    this.render();
+    this._emitMapledChanged();
+    return true;
   }
 
   // Mirror the active group's mapled image horizontally / vertically.
@@ -856,12 +866,18 @@ export class Editor2D extends EventTarget {
 
     if (e.key.toLowerCase() === 'r') {
       this.dispatchEvent(new CustomEvent('transaction-start', { detail: { kind: 'rotate-90' } }));
-      for (const id of this.ledManager.selection) {
-        const led = this.ledManager.get(id);
-        if (!led || led.locked) continue;
-        led.map2d.rotation = (led.map2d.rotation || 0) + Math.PI / 2;
+      // Same target rule as flip: rotate the mapled image/video when the Edit-
+      // texture-map tool is active or nothing is selected, else rotate LEDs.
+      if (this.flipTarget() === 'mapled') {
+        this.rotateMapled(Math.PI / 2);
+      } else {
+        for (const id of this.ledManager.selection) {
+          const led = this.ledManager.get(id);
+          if (!led || led.locked) continue;
+          led.map2d.rotation = (led.map2d.rotation || 0) + Math.PI / 2;
+        }
+        this.ledManager._emit('change');
       }
-      this.ledManager._emit('change');
     } else if (e.key === 'Delete' || e.key === 'Backspace') {
       const ids = [...this.ledManager.selection].filter(id => {
         const led = this.ledManager.get(id);
@@ -955,7 +971,15 @@ export class Editor2D extends EventTarget {
     const ctx = this.ctx;
     const w = sz.w * cur.scale, h = sz.h * cur.scale;
     ctx.save();
-    ctx.translate(cur.x + (cur.flipH ? w : 0), cur.y + (cur.flipV ? h : 0));
+    // Rotate around the image centre, then apply flip, then draw.
+    if (cur.rotation) {
+      ctx.translate(cur.x + w / 2, cur.y + h / 2);
+      ctx.rotate(cur.rotation);
+      ctx.translate(-w / 2, -h / 2);
+    } else {
+      ctx.translate(cur.x, cur.y);
+    }
+    ctx.translate(cur.flipH ? w : 0, cur.flipV ? h : 0);
     ctx.scale(cur.flipH ? -1 : 1, cur.flipV ? -1 : 1);
     try { ctx.drawImage(cur.image, 0, 0, w, h); } catch {}
     ctx.restore();

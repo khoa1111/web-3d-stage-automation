@@ -43,15 +43,22 @@ const FRAG = /* glsl */ `
   uniform sampler2D uSrc;
   uniform sampler2D uMask;
   uniform vec2 uFlip;          // 0 = normal, 1 = flipped (per axis)
+  uniform float uRot;          // mapled rotation (radians)
   varying vec2 vUv;
   void main() {
-    vec2 uv = vUv;
-    uv.x = mix(uv.x, 1.0 - uv.x, uFlip.x);
-    uv.y = mix(uv.y, 1.0 - uv.y, uFlip.y);
-    vec4 c = texture2D(uSrc, uv);
-    float a = texture2D(uMask, uv).a;
+    // The mask is baked in fixed image-space (LED positions), so it is sampled
+    // at the raw UV. The image transforms beneath the LEDs, so the SOURCE is
+    // sampled at the inverse transform T^-1 = flip ∘ rotate(-uRot) about centre.
+    float a = texture2D(uMask, vUv).a;
     if (a < 0.01) discard;
-    gl_FragColor = vec4(c.rgb, c.a * a);
+    vec2 p = vUv - 0.5;
+    float c = cos(-uRot), s = sin(-uRot);
+    p = vec2(c * p.x - s * p.y, s * p.x + c * p.y);
+    p += 0.5;
+    p.x = mix(p.x, 1.0 - p.x, uFlip.x);
+    p.y = mix(p.y, 1.0 - p.y, uFlip.y);
+    vec4 col = texture2D(uSrc, p);
+    gl_FragColor = vec4(col.rgb, col.a * a);
   }
 `;
 
@@ -173,6 +180,7 @@ export class MapledOverlay3D {
         uSrc:  { value: null },
         uMask: { value: maskTex },
         uFlip: { value: new THREE.Vector2(0, 0) },
+        uRot:  { value: 0 },
       },
       vertexShader: VERT,
       fragmentShader: FRAG,
@@ -306,6 +314,7 @@ export class MapledOverlay3D {
   // the per-texture transform matrix.
   _applyFlip(entry, cur) {
     entry.material.uniforms.uFlip.value.set(cur.flipH ? 1 : 0, cur.flipV ? 1 : 0);
+    entry.material.uniforms.uRot.value = cur.rotation || 0;
   }
 
   // ---------- Placement (unchanged math) ----------
