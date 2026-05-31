@@ -148,28 +148,39 @@ Ngoài việc tải file `.fsp` về máy, dự án có thể **xuất bản (pu
 
 | Thành phần | Vai trò |
 |---|---|
-| **Cloudflare Pages** | Phục vụ frontend tĩnh (repo này) |
-| **Pages Functions** (`functions/`) | API + định tuyến `/<slug>` |
-| **R2** (`BUCKET`) | Lưu `project.fsp` + file asset theo prefix `saves/<slug>/` |
-| **D1** (`DB`) | Metadata save + bảng `usage_events` (lượt xem) |
+| **Cloudflare Workers** (`worker.js`) | API + định tuyến `/<slug>` + phục vụ asset tĩnh (`ASSETS`) |
+| **R2** (`BUCKET`) | Lưu `project.fsp`, file asset, và `meta.json` (metadata + lượt xem) theo prefix `saves/<slug>/` |
 | Secrets | `ADMIN_USER`, `ADMIN_PASSWORD_HASH`, `SESSION_SECRET` |
+
+> Không dùng D1 — toàn bộ metadata (tên, bật/tắt, lượt xem theo ngày) lưu trong `saves/<slug>/meta.json` trên R2.
+
+### Tài khoản admin
+
+Không có user/password mặc định — bạn tự cấu hình qua 3 secret ở trên:
+
+- `ADMIN_USER` — tên đăng nhập (vd `admin`).
+- `ADMIN_PASSWORD_HASH` — **hash** của mật khẩu (không bao giờ lưu mật khẩu thô). Tạo bằng:
+  ```bash
+  node scripts/hash-password.mjs 'mật-khẩu-của-bạn'   # in ra pbkdf2$...$...$...
+  ```
+- `SESSION_SECRET` — chuỗi ngẫu nhiên dài để ký cookie phiên đăng nhập (vd `openssl rand -hex 32`).
+
+Đăng nhập tại `/admin` bằng `ADMIN_USER` + mật khẩu thô.
 
 ### Triển khai lần đầu
 
 ```bash
-# 1. Tạo tài nguyên
+# 1. Tạo bucket R2
 wrangler r2 bucket create stage-assets
-wrangler d1 create stage-saves          # dán database_id trả về vào wrangler.toml
-wrangler d1 execute stage-saves --file schema.sql
 
 # 2. Đặt secrets
-wrangler pages secret put ADMIN_USER                # vd: admin
-node scripts/hash-password.mjs 'mật-khẩu-của-bạn'   # in ra chuỗi hash
-wrangler pages secret put ADMIN_PASSWORD_HASH       # dán chuỗi hash trên
-wrangler pages secret put SESSION_SECRET            # chuỗi ngẫu nhiên dài
+echo "admin"                          | wrangler secret put ADMIN_USER
+node scripts/hash-password.mjs 'mật-khẩu-của-bạn' | wrangler secret put ADMIN_PASSWORD_HASH
+openssl rand -hex 32                  | wrangler secret put SESSION_SECRET
 
-# 3. Kết nối repo với Cloudflare Pages (build command: none, output dir: .)
-#    rồi thêm domain stage-preview.felic.studio trong dashboard Pages.
+# 3. Deploy
+wrangler deploy
+#    rồi thêm domain stage-preview.felic.studio trong dashboard Workers.
 ```
 
 ### Chạy thử local
@@ -179,8 +190,7 @@ wrangler pages secret put SESSION_SECRET            # chuỗi ngẫu nhiên dài
 #   ADMIN_USER=admin
 #   ADMIN_PASSWORD_HASH=<output của hash-password.mjs>
 #   SESSION_SECRET=local-dev-secret
-wrangler d1 execute stage-saves --local --file schema.sql
-wrangler pages dev . --port 8788
+wrangler dev
 ```
 
-> Migrate từ GitHub Pages: domain `stage-preview.felic.studio` được cấu hình lại trong dashboard Cloudflare Pages; file `CNAME` của GitHub Pages không còn cần thiết.
+> Migrate từ GitHub Pages: domain `stage-preview.felic.studio` được cấu hình lại trong dashboard Cloudflare Workers; file `CNAME` của GitHub Pages không còn cần thiết.
