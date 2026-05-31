@@ -114,12 +114,23 @@ export class MapledOverlay3D {
       const entry = this._ensureEntry(groupName);
       this._updateSourceTexture(entry, cur.image);
       this._redrawMask(entry, cur, sz, leds);
+      this._applyFlip(entry, cur);
 
       const m = entry.mesh;
       m.visible = true;
-      m.scale.set(placement.width, placement.height, 1);
-      m.position.copy(placement.position);
-      m.quaternion.copy(placement.quaternion);
+      // A single LED that isn't split into modules may be a curved / freeform
+      // object — wrap the image onto its actual surface instead of a flat plane.
+      if (leds.length === 1 && leds[0]._mesh) {
+        this._applyConformingGeometry(entry, leds[0]._mesh, placement);
+        m.position.set(0, 0, 0);
+        m.quaternion.identity();
+        m.scale.set(1, 1, 1);
+      } else {
+        this._applyPlaneGeometry(entry);
+        m.scale.set(placement.width, placement.height, 1);
+        m.position.copy(placement.position);
+        m.quaternion.copy(placement.quaternion);
+      }
 
       // Hide LED meshes covered by this overlay.
       for (const led of leds) {
@@ -171,9 +182,43 @@ export class MapledOverlay3D {
     mesh.renderOrder = 1000;
     this.group.add(mesh);
 
-    entry = { mesh, material, srcTex: null, maskCanvas, maskCtx, maskTex, srcKey: null };
+    entry = { mesh, material, srcTex: null, maskCanvas, maskCtx, maskTex, srcKey: null, geomKind: 'plane' };
     this._entries.set(groupName, entry);
     return entry;
+  }
+
+  // Restore the shared flat plane geometry (multi-module groups).
+  _applyPlaneGeometry(entry) {
+    if (entry.geomKind === 'plane') return;
+    entry.mesh.geometry?.dispose?.();
+    entry.mesh.geometry = new THREE.PlaneGeometry(1, 1);
+    entry.geomKind = 'plane';
+  }
+
+  // Wrap the image onto the LED mesh's real surface: clone the geometry into
+  // world space and bake planar UVs that match how the flat plane would have
+  // mapped the image (so orientation is identical, just conformed to shape).
+  _applyConformingGeometry(entry, srcMesh, placement) {
+    srcMesh.updateWorldMatrix(true, false);
+    const geo = srcMesh.geometry.clone();
+    geo.applyMatrix4(srcMesh.matrixWorld); // → world space
+
+    const pos = geo.attributes.position;
+    const { worldU, worldV, worldN, position: planePos, width, height } = placement;
+    const uv = new Float32Array(pos.count * 2);
+    const tmp = new THREE.Vector3();
+    for (let i = 0; i < pos.count; i++) {
+      tmp.fromBufferAttribute(pos, i).sub(planePos);
+      uv[i * 2]     = tmp.dot(worldU) / width + 0.5;
+      uv[i * 2 + 1] = tmp.dot(worldV) / height + 0.5;
+    }
+    geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    // Nudge slightly toward the front so it doesn't z-fight neighbouring faces.
+    geo.translate(worldN.x * 0.002, worldN.y * 0.002, worldN.z * 0.002);
+
+    entry.mesh.geometry?.dispose?.();
+    entry.mesh.geometry = geo;
+    entry.geomKind = 'conform';
   }
 
   _updateSourceTexture(entry, src) {
@@ -250,6 +295,20 @@ export class MapledOverlay3D {
     this._hiddenMeshes.clear();
   }
 
+  // Mirror the overlay horizontally / vertically. Both the source AND the mask
+  // texture get the same flip so the composited result stays aligned. The
+  // mapped UVs stay within [0,1] (repeat -1 + offset 1), so the default
+  // clamp wrapping is fine.
+  _applyFlip(entry, cur) {
+    const fh = !!cur.flipH, fv = !!cur.flipV;
+    for (const tex of [entry.srcTex, entry.maskTex]) {
+      if (!tex) continue;
+      tex.repeat.set(fh ? -1 : 1, fv ? -1 : 1);
+      tex.offset.set(fh ? 1 : 0, fv ? 1 : 0);
+      tex.needsUpdate = true;
+    }
+  }
+
   // ---------- Placement (unchanged math) ----------
 
   _computeGroupPlacement(leds, cur, sz) {
@@ -323,6 +382,7 @@ export class MapledOverlay3D {
       height:    sz.h * cur.scale * wppY,
       position:  planePos,
       quaternion: planeQuat,
+      worldU, worldV, worldN,
     };
   }
 

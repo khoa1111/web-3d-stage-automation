@@ -156,6 +156,10 @@
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
           </button>
           <button id="toggle-overlay-3d" class="tool-btn active" data-i18n-title="3d.overlay.title" data-i18n="3d.overlay">Overlay</button>
+          <span class="tool-sep"></span>
+          <label class="tool-label" data-i18n="3d.fov">FOV</label>
+          <input id="cam-fov" type="range" min="20" max="100" value="45" data-i18n-title="3d.fov.title" title="Field of view" />
+          <span id="cam-fov-val" class="tool-label">45°</span>
         </div>
         <div class="view-hint" data-i18n="hint.3d">
           <kbd>Click</kbd> mark LED · <kbd>Drag</kbd> orbit · <kbd>Space</kbd> fit
@@ -172,6 +176,14 @@
             <button id="tool-select" class="tool-btn active" data-i18n-title="toolbar.select.title" data-i18n="toolbar.select">Select</button>
             <button id="tool-pan"    class="tool-btn" data-i18n-title="toolbar.pan.title" data-i18n="toolbar.pan">Pan</button>
             <button id="tool-mapled" class="tool-btn" data-i18n-title="toolbar.move.title" data-i18n="toolbar.move">Move</button>
+          </div>
+          <div class="tool-group">
+            <button id="flip-h" class="tool-btn" data-i18n-title="toolbar.flipH.title" title="Flip horizontal" aria-label="Flip horizontal">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18"/><path d="M16 7l4 5-4 5"/><path d="M8 7l-4 5 4 5"/></svg>
+            </button>
+            <button id="flip-v" class="tool-btn" data-i18n-title="toolbar.flipV.title" title="Flip vertical" aria-label="Flip vertical">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h18"/><path d="M7 8l5-4 5 4"/><path d="M7 16l5 4 5-4"/></svg>
+            </button>
           </div>
           <div class="tool-group">
             <label class="tool-label" data-i18n="toolbar.activeGroup">Group</label>

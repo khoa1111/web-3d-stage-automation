@@ -74,7 +74,7 @@ export class Editor2D extends EventTarget {
   // ============ Per-group mapled accessors ============
   _ensureGroup(name) {
     if (!this._groups.has(name)) {
-      this._groups.set(name, { image: null, x: 60, y: 60, scale: 1, opacity: 0.6, overlayHidden: false });
+      this._groups.set(name, { image: null, x: 60, y: 60, scale: 1, opacity: 0.6, overlayHidden: false, flipH: false, flipV: false });
     }
     return this._groups.get(name);
   }
@@ -105,7 +105,7 @@ export class Editor2D extends EventTarget {
   static cloneGroupsMap(src) {
     const out = new Map();
     for (const [name, s] of src.entries()) {
-      const c = { x: s.x, y: s.y, scale: s.scale, opacity: s.opacity, overlayHidden: s.overlayHidden, _sourceFile: s._sourceFile, image: null };
+      const c = { x: s.x, y: s.y, scale: s.scale, opacity: s.opacity, overlayHidden: s.overlayHidden, flipH: !!s.flipH, flipV: !!s.flipV, _sourceFile: s._sourceFile, image: null };
       if (s.image && s.image.src) {
         if (s.image instanceof HTMLVideoElement) {
           const v = document.createElement('video');
@@ -351,6 +351,48 @@ export class Editor2D extends EventTarget {
     this.dispatchEvent(new CustomEvent('solo-changed', { detail: this._solo }));
   }
   getSolo() { return this._solo; }
+
+  // ============ Flip ============
+  // What a flip should act on, given the current tool / selection:
+  // the mapled image when the Move tool is active or nothing is selected,
+  // otherwise the selected LEDs.
+  flipTarget() {
+    if (this._tool === 'mapled') return 'mapled';
+    if (this.ledManager.selection.size > 0) return 'leds';
+    return 'mapled';
+  }
+
+  // Mirror the active group's mapled image horizontally / vertically.
+  flipMapled(axis) {
+    const g = this._currentMapled();
+    if (!g || !g.image) return false;
+    if (axis === 'h') g.flipH = !g.flipH;
+    else g.flipV = !g.flipV;
+    this.render();
+    this._emitMapledChanged();
+    return true;
+  }
+
+  // Mirror the selected LEDs' positions across their shared bounding box.
+  flipSelectedLeds(axis) {
+    const ids = [...this.ledManager.selection];
+    const leds = ids.map(id => this.ledManager.get(id)).filter(l => l && !l.locked);
+    if (!leds.length) return false;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const l of leds) {
+      x0 = Math.min(x0, l.map2d.x); y0 = Math.min(y0, l.map2d.y);
+      x1 = Math.max(x1, l.map2d.x + l.map2d.w); y1 = Math.max(y1, l.map2d.y + l.map2d.h);
+    }
+    for (const l of leds) {
+      const m = l.map2d;
+      if (axis === 'h') m.x = (x0 + x1) - (m.x + m.w);
+      else m.y = (y0 + y1) - (m.y + m.h);
+      // Mirror any rotation so the panel orientation flips too.
+      if (m.rotation) m.rotation = -m.rotation;
+    }
+    this.ledManager._emit('change');
+    return true;
+  }
 
   // LEDs that should be drawn: skips object-hierarchy-hidden LEDs, and (when
   // Solo is on and a specific group is active) anything outside that group.
@@ -908,15 +950,24 @@ export class Editor2D extends EventTarget {
     ctx.restore();
   }
 
+  // Draw the mapled image at its placement, honouring per-group flip flags.
+  _drawMapledImage(cur, sz) {
+    const ctx = this.ctx;
+    const w = sz.w * cur.scale, h = sz.h * cur.scale;
+    ctx.save();
+    ctx.translate(cur.x + (cur.flipH ? w : 0), cur.y + (cur.flipV ? h : 0));
+    ctx.scale(cur.flipH ? -1 : 1, cur.flipV ? -1 : 1);
+    try { ctx.drawImage(cur.image, 0, 0, w, h); } catch {}
+    ctx.restore();
+  }
+
   _renderSetupMode() {
     const ctx = this.ctx;
     const cur = this._currentMapled();
     if (cur && cur.image) {
       const sz = this._mapledNaturalSize(cur.image);
       ctx.globalAlpha = cur.opacity;
-      try {
-        ctx.drawImage(cur.image, cur.x, cur.y, sz.w * cur.scale, sz.h * cur.scale);
-      } catch {}
+      this._drawMapledImage(cur, sz);
       ctx.globalAlpha = 1;
       ctx.strokeStyle = 'rgba(129,172,255,0.4)';
       ctx.lineWidth = 1 / this.viewScale;
@@ -931,9 +982,7 @@ export class Editor2D extends EventTarget {
     const cur = this._currentMapled();
     if (cur && cur.image) {
       const sz = this._mapledNaturalSize(cur.image);
-      try {
-        ctx.drawImage(cur.image, cur.x, cur.y, sz.w * cur.scale, sz.h * cur.scale);
-      } catch {}
+      this._drawMapledImage(cur, sz);
     }
 
     if (this._maskOutside) {

@@ -33,6 +33,10 @@ export class Viewer3D extends EventTarget {
     this.controls.minDistance = 1;
     this.controls.maxDistance = 500;
     this.controls.target.set(0, 0, 0);
+    // Middle mouse pans; left orbits; right is handled by us as "look around"
+    // (rotate the view in place without moving the camera).
+    this.controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: null };
+    this._look = null; // active right-drag look-around state
 
     this._setupLights();
     this._setupHelpers();
@@ -162,10 +166,21 @@ export class Viewer3D extends EventTarget {
 
   _bind() {
     const dom = this.renderer.domElement;
+    dom.addEventListener('contextmenu', (e) => e.preventDefault());
     dom.addEventListener('pointerdown', (e) => {
       this._dragStart = { x: e.clientX, y: e.clientY };
+      // Right mouse → look-around (rotate the view in place).
+      if (e.button === 2) {
+        this._look = { x: e.clientX, y: e.clientY };
+        try { dom.setPointerCapture(e.pointerId); } catch {}
+        e.preventDefault();
+      }
     });
     dom.addEventListener('pointerup', (e) => {
+      if (e.button === 2 && this._look) {
+        this._look = null;
+        try { dom.releasePointerCapture(e.pointerId); } catch {}
+      }
       if (!this._dragStart) return;
       const dx = e.clientX - this._dragStart.x;
       const dy = e.clientY - this._dragStart.y;
@@ -175,11 +190,52 @@ export class Viewer3D extends EventTarget {
         this._handleClick(e);
       }
     });
-    dom.addEventListener('pointermove', (e) => this._handleHover(e));
+    dom.addEventListener('pointermove', (e) => {
+      if (this._look) { this._lookAround(e); return; }
+      this._handleHover(e);
+    });
     dom.addEventListener('pointerleave', () => this._clearHover());
 
     window.addEventListener('resize', () => this.resize());
   }
+
+  // Rotate the camera's view direction in place (target moves around the fixed
+  // camera position), like a first-person "look around".
+  _lookAround(e) {
+    const SENS = 0.005;
+    const dx = e.clientX - this._look.x;
+    const dy = e.clientY - this._look.y;
+    this._look.x = e.clientX;
+    this._look.y = e.clientY;
+
+    const up = new THREE.Vector3(0, 1, 0);
+    // View vector from camera to current target.
+    const v = this.controls.target.clone().sub(this.camera.position);
+    const len = v.length() || 1;
+    v.normalize();
+
+    // Yaw around world up.
+    v.applyAxisAngle(up, -dx * SENS);
+    // Pitch around the camera's right axis, clamped to avoid flipping over the poles.
+    const right = new THREE.Vector3().crossVectors(v, up).normalize();
+    let pitch = -dy * SENS;
+    const angleToUp = v.angleTo(up);
+    const minA = 0.1, maxA = Math.PI - 0.1;
+    pitch = Math.max(minA - angleToUp, Math.min(maxA - angleToUp, pitch));
+    v.applyAxisAngle(right, pitch);
+
+    this.controls.target.copy(this.camera.position).add(v.multiplyScalar(len));
+    this.controls.update();
+    this.requestRender();
+  }
+
+  // Field of view (perspective). Degrees.
+  setFov(deg) {
+    this.camera.fov = Math.max(10, Math.min(120, +deg || 45));
+    this.camera.updateProjectionMatrix();
+    this.requestRender();
+  }
+  getFov() { return this.camera.fov; }
 
   resize() {
     const w = this.container.clientWidth;

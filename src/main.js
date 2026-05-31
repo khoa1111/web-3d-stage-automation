@@ -473,6 +473,17 @@ backfaceBtn.addEventListener('click', () => {
   backfaceBtn.classList.toggle('active', on);
   viewer.setBackfaceCulling(on);
 });
+// Field of view control.
+const fovInput = $('#cam-fov');
+const fovVal = $('#cam-fov-val');
+fovInput.value = String(Math.round(viewer.getFov()));
+fovVal.textContent = `${Math.round(viewer.getFov())}°`;
+fovInput.addEventListener('input', (e) => {
+  const v = parseFloat(e.target.value);
+  viewer.setFov(v);
+  fovVal.textContent = `${Math.round(v)}°`;
+});
+
 const overlay3dBtn = $('#toggle-overlay-3d');
 overlay3dBtn.addEventListener('click', () => {
   const on = !overlay3dBtn.classList.contains('active');
@@ -525,6 +536,19 @@ snapBtn.addEventListener('click', () => {
   snapBtn.classList.toggle('active', on);
   editor.setSnap(on);
 });
+
+// Flip horizontal / vertical. Acts on the selected LEDs, or the mapled image
+// when the Move tool is active / nothing is selected.
+function doFlip(axis) {
+  if (editor.flipTarget() === 'leds') {
+    undo.pushSnapshot('flip-leds');
+    if (!editor.flipSelectedLeds(axis)) toast(t('toast.noSelection'), 'warn');
+  } else if (!editor.flipMapled(axis)) {
+    toast(t('toast.noMapled'), 'warn');
+  }
+}
+$('#flip-h').addEventListener('click', () => doFlip('h'));
+$('#flip-v').addEventListener('click', () => doFlip('v'));
 
 $('#mapled-opacity').addEventListener('input', (e) => editor.setMapledOpacity(+e.target.value / 100));
 $('#auto-arrange').addEventListener('click', () => {
