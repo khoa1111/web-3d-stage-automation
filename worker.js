@@ -18,6 +18,7 @@ import { handleAsset }  from './functions/api/saves/[slug]/asset/[key].js';
 import { handleStats }  from './functions/api/stats.js';
 import { getSession }   from './functions/_lib/auth.js';
 import { error, isValidSlug } from './functions/_lib/util.js';
+import { getMeta } from './functions/_lib/meta.js';
 
 // Routes that require a valid admin session cookie.
 function isAdminRoute(method, path) {
@@ -70,13 +71,11 @@ export default {
     if ((hit = path.match(/^\/([^/]+)$/)) && m === 'GET') {
       const slug = hit[1].toLowerCase();
       if (isValidSlug(slug)) {
-        const row = await env.DB
-          .prepare('SELECT enabled FROM saves WHERE slug = ?')
-          .bind(slug).first();
+        const meta = await getMeta(env, slug);
         const shell = await env.ASSETS.fetch(
           new Request(new URL('/', request.url), request),
         );
-        if (row && row.enabled) return shell;
+        if (meta && meta.enabled) return shell;
         return new Response(shell.body, { status: 404, headers: shell.headers });
       }
     }

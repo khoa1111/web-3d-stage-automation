@@ -22,12 +22,5 @@
       "binding": "BUCKET",
       "bucket_name": "stage-assets"
     }
-  ],
-  "d1_databases": [
-    {
-      "binding": "DB",
-      "database_name": "stage-saves",
-      "database_id": "REPLACE_WITH_D1_DATABASE_ID"
-    }
   ]
 }

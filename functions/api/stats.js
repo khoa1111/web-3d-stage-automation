@@ -1,32 +1,38 @@
 // GET /api/stats   admin: usage aggregates for the dashboard.
 
 import { json } from '../_lib/util.js';
+import { listAllMeta } from '../_lib/meta.js';
 
 export async function handleStats(env) {
-  const daily = await env.DB.prepare(
-    `SELECT substr(ts, 1, 10) AS day, COUNT(*) AS views
-       FROM usage_events
-      WHERE ts >= datetime('now', '-30 days')
-      GROUP BY day
-      ORDER BY day ASC`,
-  ).all();
+  const metas = await listAllMeta(env);
 
-  const perSave = await env.DB.prepare(
-    `SELECT s.slug, s.name, COUNT(u.id) AS views
-       FROM saves s
-       LEFT JOIN usage_events u ON u.slug = s.slug
-      GROUP BY s.slug
-      ORDER BY views DESC`,
-  ).all();
+  // Aggregate daily views across all saves (last 30 days).
+  const cutoff = new Date();
+  cutoff.setDate(cutoff.getDate() - 30);
+  const cutoffStr = cutoff.toISOString().slice(0, 10);
 
-  const totals = await env.DB.prepare(
-    `SELECT (SELECT COUNT(*) FROM saves) AS save_count,
-            (SELECT COUNT(*) FROM usage_events) AS total_views`,
-  ).first();
+  const dailyMap = {};
+  let totalViews = 0;
+
+  const perSave = metas.map(m => {
+    const views = m.views || 0;
+    totalViews += views;
+    for (const [day, count] of Object.entries(m.daily_views || {})) {
+      if (day >= cutoffStr) {
+        dailyMap[day] = (dailyMap[day] || 0) + count;
+      }
+    }
+    return { slug: m.slug, name: m.name, views };
+  });
+  perSave.sort((a, b) => b.views - a.views);
+
+  const daily = Object.entries(dailyMap)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([day, views]) => ({ day, views }));
 
   return json({
-    daily:   daily.results  || [],
-    perSave: perSave.results || [],
-    totals:  totals || { save_count: 0, total_views: 0 },
+    daily,
+    perSave,
+    totals: { save_count: metas.length, total_views: totalViews },
   });
 }

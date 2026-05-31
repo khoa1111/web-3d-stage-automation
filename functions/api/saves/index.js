@@ -2,16 +2,21 @@
 // POST /api/saves        create a save from multipart form (admin)
 
 import { json, error, isValidSlug, nowIso, objectKey } from '../../_lib/util.js';
+import { getMeta, putMeta, listAllMeta } from '../../_lib/meta.js';
 
 export async function handleSavesList(env) {
-  const { results } = await env.DB.prepare(
-    `SELECT s.slug, s.name, s.enabled, s.created_at, s.updated_at,
-            s.size_bytes, s.asset_count,
-            (SELECT COUNT(*) FROM usage_events u WHERE u.slug = s.slug) AS views
-       FROM saves s
-      ORDER BY s.updated_at DESC`,
-  ).all();
-  return json({ saves: results || [] });
+  const metas = await listAllMeta(env);
+  const saves = metas.map(m => ({
+    slug:        m.slug,
+    name:        m.name,
+    enabled:     m.enabled,
+    created_at:  m.created_at,
+    updated_at:  m.updated_at,
+    size_bytes:  m.size_bytes,
+    asset_count: m.asset_count,
+    views:       m.views || 0,
+  }));
+  return json({ saves });
 }
 
 export async function handleSavesCreate(request, env) {
@@ -30,7 +35,7 @@ export async function handleSavesCreate(request, env) {
   if (!name) return error('Name is required');
   if (!(fsp instanceof File) && typeof fsp !== 'string') return error('Missing project (.fsp) data');
 
-  const existing = await env.DB.prepare('SELECT slug FROM saves WHERE slug = ?').bind(slug).first();
+  const existing = await getMeta(env, slug);
   if (existing) return error('That slug is already taken', 409);
 
   const fspText = fsp instanceof File ? await fsp.text() : fsp;
@@ -63,10 +68,12 @@ export async function handleSavesCreate(request, env) {
   }
 
   const ts = nowIso();
-  await env.DB.prepare(
-    `INSERT INTO saves (slug, name, enabled, created_at, updated_at, size_bytes, asset_count)
-     VALUES (?, ?, 1, ?, ?, ?, ?)`,
-  ).bind(slug, name, ts, ts, sizeBytes, assetCount).run();
+  await putMeta(env, slug, {
+    slug, name, enabled: 1,
+    created_at: ts, updated_at: ts,
+    size_bytes: sizeBytes, asset_count: assetCount,
+    views: 0, daily_views: {},
+  });
 
   return json({ ok: true, slug, name, url: `/${slug}` }, 201);
 }
