@@ -197,6 +197,13 @@ export class Viewer3D extends EventTarget {
     dom.addEventListener('pointerleave', () => this._clearHover());
 
     window.addEventListener('resize', () => this.resize());
+    // Also react to layout changes that don't fire a window resize: sidebar
+    // collapse/expand, splitter drags, mode switches. The window-resize-only
+    // path left the right edge stale because the canvas width wasn't recomputed.
+    if (typeof ResizeObserver !== 'undefined') {
+      this._resizeObserver = new ResizeObserver(() => this.resize());
+      this._resizeObserver.observe(this.container);
+    }
   }
 
   // Rotate the camera's view direction in place (target moves around the fixed
@@ -243,7 +250,9 @@ export class Viewer3D extends EventTarget {
     if (!w || !h) return;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    this.renderer.setSize(w, h, false);
+    // updateStyle=true so the (absolutely-positioned) canvas CSS size always
+    // tracks the container — otherwise the right edge can stay stale.
+    this.renderer.setSize(w, h, true);
     this.requestRender();
   }
 

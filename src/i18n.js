@@ -124,8 +124,8 @@ const DICT = {
     '3d.right': 'Phải',
     '3d.iso': 'ISO',
 
-    'hint.3d': '<kbd>Bấm</kbd> tô sáng · <kbd>Shift/Ctrl</kbd> chọn nhiều · <kbd>+LED</kbd> đánh dấu · <kbd>Kéo</kbd> xoay · <kbd>Cuộn</kbd> phóng',
-    'hint.2d': '<kbd>H</kbd> kéo nền · <kbd>M</kbd> di chuyển · <kbd>R</kbd> xoay 90° · <kbd>Del</kbd> xóa · <kbd>Cuộn</kbd> phóng',
+    'hint.3d': '<kbd>Bấm</kbd> tô sáng · <kbd>+LED</kbd> đánh dấu · <kbd>Chuột phải</kbd> nhìn quanh · <kbd>Chuột giữa</kbd> kéo nền · nút <kbd>🖼</kbd> ở mỗi nhóm để thêm ảnh/video · HUD <kbd>◀ ▶ +</kbd> góc dưới-trái để đổi/thêm cảnh',
+    'hint.2d': '<kbd>H</kbd> kéo nền · <kbd>M</kbd> chỉnh texture · <kbd>R</kbd> xoay 90° · <kbd>Del</kbd> xóa · chọn nhóm rồi bấm <kbd>Import Image / Video</kbd> để thêm ảnh/video',
 
     'stat.leds': 'Số LED',
     'stat.totalPxW': 'Tổng px W',
@@ -322,8 +322,8 @@ const DICT = {
     '3d.overlay.title': 'Project mapled onto 3D LED panels',
     '3d.front': 'F', '3d.top': 'T', '3d.left': 'L', '3d.right': 'R', '3d.iso': 'ISO',
 
-    'hint.3d': '<kbd>Click</kbd> highlight · <kbd>Shift/Ctrl</kbd> multi · <kbd>+LEDs</kbd> mark · <kbd>Drag</kbd> orbit · <kbd>Scroll</kbd> zoom',
-    'hint.2d': '<kbd>H</kbd> pan · <kbd>M</kbd> move · <kbd>R</kbd> rotate 90° · <kbd>Del</kbd> remove · <kbd>Scroll</kbd> zoom',
+    'hint.3d': '<kbd>Click</kbd> highlight · <kbd>+LEDs</kbd> mark · <kbd>Right-drag</kbd> look · <kbd>Middle-drag</kbd> pan · <kbd>🖼</kbd> button on each group adds image/video · <kbd>◀ ▶ +</kbd> HUD (bottom-left) switches/adds scenes',
+    'hint.2d': '<kbd>H</kbd> pan · <kbd>M</kbd> edit texture · <kbd>R</kbd> rotate 90° · <kbd>Del</kbd> remove · pick a group then <kbd>Import Image / Video</kbd> to add media',
 
     'stat.leds': 'LED Panels',
     'stat.totalPxW': 'Total px W',
