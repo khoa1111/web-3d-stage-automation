@@ -54,7 +54,7 @@ export class Viewer3D extends EventTarget {
 
     this._wireframe = false;
     this._backface = true; // true = cull backfaces (FrontSide), default for imported single-sided geometry
-    this._darkMode = false;             // override all model materials to flat dark gray
+    this._darkMode = true;              // override all model materials to flat dark gray (default on)
     this._darkOrig = new Map();         // material -> { color, map } captured before override
 
     // Highlight set: objects the user has clicked/marked in the 3D view as a
@@ -211,7 +211,7 @@ export class Viewer3D extends EventTarget {
   // Rotate the camera's view direction in place (target moves around the fixed
   // camera position), like a first-person "look around".
   _lookAround(e) {
-    const SENS = 0.004; // ~20% slower than before
+    const SENS = 0.0032; // reduced a further 20%
     const dx = e.clientX - this._look.x;
     const dy = e.clientY - this._look.y;
     this._look.x = e.clientX;

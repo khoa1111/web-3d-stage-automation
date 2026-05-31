@@ -729,6 +729,11 @@ code {
 }
 .tool-sep { width: 1px; background: var(--border); margin: 2px 3px; }
 
+/* Top-right overlay toolbar (render toggles) */
+.view-toolbar-right {
+  left: auto; right: 12px;
+}
+
 /* Import Image / Video button — primary accent when enabled, dimmed when not. */
 .tool-btn-primary.active {
   background: var(--accent);

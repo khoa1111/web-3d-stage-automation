@@ -152,15 +152,15 @@
           <button id="cam-fit"      class="tool-btn" data-i18n-title="3d.fit.title" data-i18n="3d.fit">Fit</button>
           <button id="toggle-grid"  class="tool-btn active" data-i18n-title="3d.grid.title" data-i18n="3d.grid">Grid</button>
           <button id="toggle-wire"  class="tool-btn" data-i18n-title="3d.wireframe.title" data-i18n="3d.wireframe">Wireframe</button>
-          <button id="toggle-backface" class="tool-btn active" data-i18n-title="3d.backface.title" title="Backface culling">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
-          </button>
-          <button id="toggle-dark"  class="tool-btn" data-i18n-title="3d.dark.title" data-i18n="3d.dark">Gray</button>
           <button id="toggle-overlay-3d" class="tool-btn active" data-i18n-title="3d.overlay.title" data-i18n="3d.overlay">Overlay</button>
           <span class="tool-sep"></span>
           <label class="tool-label" data-i18n="3d.fov">FOV</label>
           <input id="cam-fov" type="range" min="20" max="100" value="45" data-i18n-title="3d.fov.title" title="Field of view" />
           <span id="cam-fov-val" class="tool-label">45°</span>
+        </div>
+        <div class="view-toolbar view-toolbar-right">
+          <button id="toggle-backface" class="tool-btn active" data-i18n-title="3d.backface.title" data-i18n="3d.backface">Backface culling</button>
+          <button id="toggle-dark"  class="tool-btn active" data-i18n-title="3d.dark.title" data-i18n="3d.dark">Dark Grey Material</button>
         </div>
         <div class="view-hint" data-i18n="hint.3d">
           <kbd>Left-drag</kbd> orbit · <kbd>Middle-drag</kbd> look · <kbd>Right-drag</kbd> pan · <kbd>Scroll</kbd> zoom
