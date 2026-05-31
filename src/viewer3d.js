@@ -33,10 +33,10 @@ export class Viewer3D extends EventTarget {
     this.controls.minDistance = 1;
     this.controls.maxDistance = 500;
     this.controls.target.set(0, 0, 0);
-    // Middle mouse pans; left orbits; right is handled by us as "look around"
+    // Right mouse pans; left orbits; middle is handled by us as "look around"
     // (rotate the view in place without moving the camera).
-    this.controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: null };
-    this._look = null; // active right-drag look-around state
+    this.controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: null, RIGHT: THREE.MOUSE.PAN };
+    this._look = null; // active middle-drag look-around state
 
     this._setupLights();
     this._setupHelpers();
@@ -54,6 +54,8 @@ export class Viewer3D extends EventTarget {
 
     this._wireframe = false;
     this._backface = true; // true = cull backfaces (FrontSide), default for imported single-sided geometry
+    this._darkMode = true;              // override all model materials to flat dark gray (default on)
+    this._darkOrig = new Map();         // material -> { color, map } captured before override
 
     // Highlight set: objects the user has clicked/marked in the 3D view as a
     // *selection* (not yet LEDs). The "+LEDs" button converts these to LEDs.
@@ -169,15 +171,15 @@ export class Viewer3D extends EventTarget {
     dom.addEventListener('contextmenu', (e) => e.preventDefault());
     dom.addEventListener('pointerdown', (e) => {
       this._dragStart = { x: e.clientX, y: e.clientY };
-      // Right mouse → look-around (rotate the view in place).
-      if (e.button === 2) {
+      // Middle mouse → look-around (rotate the view in place).
+      if (e.button === 1) {
         this._look = { x: e.clientX, y: e.clientY };
         try { dom.setPointerCapture(e.pointerId); } catch {}
         e.preventDefault();
       }
     });
     dom.addEventListener('pointerup', (e) => {
-      if (e.button === 2 && this._look) {
+      if (e.button === 1 && this._look) {
         this._look = null;
         try { dom.releasePointerCapture(e.pointerId); } catch {}
       }
@@ -197,12 +199,19 @@ export class Viewer3D extends EventTarget {
     dom.addEventListener('pointerleave', () => this._clearHover());
 
     window.addEventListener('resize', () => this.resize());
+    // Also react to layout changes that don't fire a window resize: sidebar
+    // collapse/expand, splitter drags, mode switches. The window-resize-only
+    // path left the right edge stale because the canvas width wasn't recomputed.
+    if (typeof ResizeObserver !== 'undefined') {
+      this._resizeObserver = new ResizeObserver(() => this.resize());
+      this._resizeObserver.observe(this.container);
+    }
   }
 
   // Rotate the camera's view direction in place (target moves around the fixed
   // camera position), like a first-person "look around".
   _lookAround(e) {
-    const SENS = 0.004; // ~20% slower than before
+    const SENS = 0.0032; // reduced a further 20%
     const dx = e.clientX - this._look.x;
     const dy = e.clientY - this._look.y;
     this._look.x = e.clientX;
@@ -243,7 +252,9 @@ export class Viewer3D extends EventTarget {
     if (!w || !h) return;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    this.renderer.setSize(w, h, false);
+    // updateStyle=true so the (absolutely-positioned) canvas CSS size always
+    // tracks the container — otherwise the right edge can stay stale.
+    this.renderer.setSize(w, h, true);
     this.requestRender();
   }
 
@@ -261,6 +272,7 @@ export class Viewer3D extends EventTarget {
 
     this.modelRoot = root;
     this.scene.add(root);
+    this._darkOrig.clear(); // old materials are gone; drop stale capture entries
 
     // Catalog all meshes for picking / highlighting; ensure shadows.
     this._allMeshes = [];
@@ -272,9 +284,10 @@ export class Viewer3D extends EventTarget {
       }
     });
 
-    // Re-apply current wireframe / backface state to the freshly loaded meshes.
+    // Re-apply current wireframe / backface / dark state to the freshly loaded meshes.
     if (this._wireframe) this.setWireframe(true);
     this._applyBackface();
+    if (this._darkMode) this._applyDarkMaterial();
 
     this.fitToObject(root);
     this.requestRender();
@@ -344,6 +357,39 @@ export class Viewer3D extends EventTarget {
     for (const m of this._allMeshes) {
       const mats = Array.isArray(m.material) ? m.material : [m.material];
       mats.forEach((mt) => { if (mt && mt.side !== side) { mt.side = side; mt.needsUpdate = true; } });
+    }
+  }
+
+  // Dark override: force every model material to a flat dark gray (drops textures
+  // and color so the model reads as plain geometry). Restores originals when off.
+  setDarkMaterial(on) {
+    this._darkMode = on;
+    this._applyDarkMaterial();
+    this.requestRender();
+  }
+  _applyDarkMaterial() {
+    const GRAY = 0x3a3a3a;
+    for (const m of this._allMeshes) {
+      const mats = Array.isArray(m.material) ? m.material : [m.material];
+      mats.forEach((mt) => {
+        if (!mt || !('color' in mt)) return;
+        if (this._darkMode) {
+          if (!this._darkOrig.has(mt)) {
+            this._darkOrig.set(mt, { color: mt.color.getHex(), map: mt.map || null });
+          }
+          mt.color.setHex(GRAY);
+          mt.map = null;
+          mt.needsUpdate = true;
+        } else {
+          const orig = this._darkOrig.get(mt);
+          if (orig) {
+            mt.color.setHex(orig.color);
+            mt.map = orig.map;
+            mt.needsUpdate = true;
+            this._darkOrig.delete(mt);
+          }
+        }
+      });
     }
   }
 

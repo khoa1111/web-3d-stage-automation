@@ -473,6 +473,13 @@ backfaceBtn.addEventListener('click', () => {
   backfaceBtn.classList.toggle('active', on);
   viewer.setBackfaceCulling(on);
 });
+// Dark material toggle. Active = override all model materials to flat dark gray.
+const darkBtn = $('#toggle-dark');
+darkBtn.addEventListener('click', () => {
+  const on = !darkBtn.classList.contains('active');
+  darkBtn.classList.toggle('active', on);
+  viewer.setDarkMaterial(on);
+});
 // Field of view control.
 const fovInput = $('#cam-fov');
 const fovVal = $('#cam-fov-val');
