@@ -42,10 +42,14 @@ const FRAG = /* glsl */ `
   precision mediump float;
   uniform sampler2D uSrc;
   uniform sampler2D uMask;
+  uniform vec2 uFlip;          // 0 = normal, 1 = flipped (per axis)
   varying vec2 vUv;
   void main() {
-    vec4 c = texture2D(uSrc, vUv);
-    float a = texture2D(uMask, vUv).a;
+    vec2 uv = vUv;
+    uv.x = mix(uv.x, 1.0 - uv.x, uFlip.x);
+    uv.y = mix(uv.y, 1.0 - uv.y, uFlip.y);
+    vec4 c = texture2D(uSrc, uv);
+    float a = texture2D(uMask, uv).a;
     if (a < 0.01) discard;
     gl_FragColor = vec4(c.rgb, c.a * a);
   }
@@ -168,6 +172,7 @@ export class MapledOverlay3D {
       uniforms: {
         uSrc:  { value: null },
         uMask: { value: maskTex },
+        uFlip: { value: new THREE.Vector2(0, 0) },
       },
       vertexShader: VERT,
       fragmentShader: FRAG,
@@ -295,18 +300,12 @@ export class MapledOverlay3D {
     this._hiddenMeshes.clear();
   }
 
-  // Mirror the overlay horizontally / vertically. Both the source AND the mask
-  // texture get the same flip so the composited result stays aligned. The
-  // mapped UVs stay within [0,1] (repeat -1 + offset 1), so the default
-  // clamp wrapping is fine.
+  // Mirror the overlay horizontally / vertically. The custom shader samples
+  // both the source and the mask at the same (flipped) UV, so the composited
+  // result stays aligned. Done via a uniform because the shader doesn't apply
+  // the per-texture transform matrix.
   _applyFlip(entry, cur) {
-    const fh = !!cur.flipH, fv = !!cur.flipV;
-    for (const tex of [entry.srcTex, entry.maskTex]) {
-      if (!tex) continue;
-      tex.repeat.set(fh ? -1 : 1, fv ? -1 : 1);
-      tex.offset.set(fh ? 1 : 0, fv ? 1 : 0);
-      tex.needsUpdate = true;
-    }
+    entry.material.uniforms.uFlip.value.set(cur.flipH ? 1 : 0, cur.flipV ? 1 : 0);
   }
 
   // ---------- Placement (unchanged math) ----------

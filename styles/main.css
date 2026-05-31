@@ -402,20 +402,13 @@ code {
 .led-list::-webkit-scrollbar-thumb:hover,
 .scene-menu::-webkit-scrollbar-thumb:hover { background: rgba(129,172,255,0.30); }
 
-/* Compact FOV range slider in the 3D toolbar. */
+/* FOV range slider in the 3D toolbar — native look, themed with the accent. */
 #cam-fov {
-  -webkit-appearance: none; appearance: none;
-  width: 90px; height: 4px; padding: 0; margin: 0 2px;
-  background: var(--border-md); border-radius: 3px; cursor: pointer;
-}
-#cam-fov::-webkit-slider-thumb {
-  -webkit-appearance: none; appearance: none;
-  width: 12px; height: 12px; border-radius: 50%;
-  background: var(--accent); border: none; cursor: pointer;
-}
-#cam-fov::-moz-range-thumb {
-  width: 12px; height: 12px; border-radius: 50%;
-  background: var(--accent); border: none; cursor: pointer;
+  width: 96px;
+  margin: 0 4px;
+  vertical-align: middle;
+  accent-color: var(--accent);
+  cursor: pointer;
 }
 
 

@@ -202,7 +202,7 @@ export class Viewer3D extends EventTarget {
   // Rotate the camera's view direction in place (target moves around the fixed
   // camera position), like a first-person "look around".
   _lookAround(e) {
-    const SENS = 0.005;
+    const SENS = 0.004; // ~20% slower than before
     const dx = e.clientX - this._look.x;
     const dy = e.clientY - this._look.y;
     this._look.x = e.clientX;
