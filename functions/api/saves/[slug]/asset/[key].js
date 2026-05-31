@@ -2,9 +2,9 @@
 
 import { error, objectKey } from '../../../../_lib/util.js';
 
-export async function onRequestGet({ params, env }) {
-  const slug = String(params.slug || '').toLowerCase();
-  const key = String(params.key || '');
+export async function handleAsset(env, slug, key) {
+  slug = String(slug).toLowerCase();
+  key  = String(key);
   if (!/^[\w.-]+$/.test(key)) return error('Bad asset key', 400);
 
   const row = await env.DB.prepare('SELECT enabled FROM saves WHERE slug = ?').bind(slug).first();

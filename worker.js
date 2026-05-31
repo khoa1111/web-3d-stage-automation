@@ -1,0 +1,87 @@
+// Cloudflare Workers entry point.
+//
+// Routes API requests to their handlers and falls back to static asset
+// serving (via env.ASSETS) for everything else. Also handles /<slug> routing
+// so a published project URL opens the editor with the project pre-loaded.
+//
+// Secrets required (set via `wrangler secret put`):
+//   ADMIN_USER           plain admin username
+//   ADMIN_PASSWORD_HASH  pbkdf2$<iter>$<salt>$<hash>  (see scripts/hash-password.mjs)
+//   SESSION_SECRET       random string for HMAC session tokens
+
+import { handleLogin }  from './functions/api/auth/login.js';
+import { handleLogout } from './functions/api/auth/logout.js';
+import { handleMe }     from './functions/api/auth/me.js';
+import { handleSavesList, handleSavesCreate } from './functions/api/saves/index.js';
+import { handleSaveGet, handleSavePatch, handleSaveDelete } from './functions/api/saves/[slug].js';
+import { handleAsset }  from './functions/api/saves/[slug]/asset/[key].js';
+import { handleStats }  from './functions/api/stats.js';
+import { getSession }   from './functions/_lib/auth.js';
+import { error, isValidSlug } from './functions/_lib/util.js';
+
+// Routes that require a valid admin session cookie.
+function isAdminRoute(method, path) {
+  if (path === '/api/stats') return true;
+  if (path === '/api/saves') return method === 'GET' || method === 'POST';
+  if (/^\/api\/saves\/[^/]+$/.test(path)) return method === 'PATCH' || method === 'DELETE';
+  return false;
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const url  = new URL(request.url);
+    const path = url.pathname;
+    const m    = request.method;
+
+    // Admin auth gate.
+    if (isAdminRoute(m, path)) {
+      const session = await getSession(request, env);
+      if (!session) return error('Unauthorized', 401);
+    }
+
+    // ---- Auth ----
+    if (path === '/api/auth/login'  && m === 'POST') return handleLogin(request, env);
+    if (path === '/api/auth/logout' && m === 'POST') return handleLogout();
+    if (path === '/api/auth/me'     && m === 'GET')  return handleMe(request, env);
+
+    // ---- Stats ----
+    if (path === '/api/stats' && m === 'GET') return handleStats(env);
+
+    // ---- Saves collection ----
+    if (path === '/api/saves' && m === 'GET')  return handleSavesList(env);
+    if (path === '/api/saves' && m === 'POST') return handleSavesCreate(request, env);
+
+    // ---- Single save ----
+    let hit;
+    if ((hit = path.match(/^\/api\/saves\/([^/]+)$/))) {
+      const slug = hit[1];
+      if (m === 'GET')    return handleSaveGet(request, env, slug, ctx);
+      if (m === 'PATCH')  return handleSavePatch(request, env, slug);
+      if (m === 'DELETE') return handleSaveDelete(env, slug);
+    }
+
+    // ---- Asset streaming ----
+    if ((hit = path.match(/^\/api\/saves\/([^/]+)\/asset\/([^/]+)$/))) {
+      return handleAsset(env, hit[1], hit[2]);
+    }
+
+    // ---- Slug page routing ----
+    // A single-segment path like /saved-01 → serve the editor shell.
+    if ((hit = path.match(/^\/([^/]+)$/)) && m === 'GET') {
+      const slug = hit[1].toLowerCase();
+      if (isValidSlug(slug)) {
+        const row = await env.DB
+          .prepare('SELECT enabled FROM saves WHERE slug = ?')
+          .bind(slug).first();
+        const shell = await env.ASSETS.fetch(
+          new Request(new URL('/', request.url), request),
+        );
+        if (row && row.enabled) return shell;
+        return new Response(shell.body, { status: 404, headers: shell.headers });
+      }
+    }
+
+    // ---- Static assets (catch-all) ----
+    return env.ASSETS.fetch(request);
+  },
+};

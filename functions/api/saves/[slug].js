@@ -4,7 +4,6 @@
 
 import { json, error, isValidSlug, nowIso, objectKey } from '../../_lib/util.js';
 
-// Attach a fetchable `url` to every asset entry in the manifest.
 function withAssetUrls(snap, slug) {
   const a = snap.assets;
   if (!a) return snap;
@@ -17,8 +16,8 @@ function withAssetUrls(snap, slug) {
   return snap;
 }
 
-export async function onRequestGet({ params, env, request, waitUntil }) {
-  const slug = String(params.slug || '').toLowerCase();
+export async function handleSaveGet(request, env, slug, ctx) {
+  slug = String(slug).toLowerCase();
   const row = await env.DB.prepare(
     'SELECT slug, name, enabled FROM saves WHERE slug = ?',
   ).bind(slug).first();
@@ -34,17 +33,16 @@ export async function onRequestGet({ params, env, request, waitUntil }) {
     return error('Project data corrupt', 500);
   }
 
-  // Record the view without blocking the response.
   const ua = request.headers.get('user-agent') || '';
-  waitUntil(env.DB.prepare(
+  ctx.waitUntil(env.DB.prepare(
     'INSERT INTO usage_events (slug, ts, ua) VALUES (?, ?, ?)',
   ).bind(slug, nowIso(), ua.slice(0, 255)).run());
 
   return json({ slug, name: row.name, project: withAssetUrls(snap, slug) });
 }
 
-export async function onRequestPatch({ params, env, request }) {
-  const slug = String(params.slug || '').toLowerCase();
+export async function handleSavePatch(request, env, slug) {
+  slug = String(slug).toLowerCase();
   const row = await env.DB.prepare('SELECT slug FROM saves WHERE slug = ?').bind(slug).first();
   if (!row) return error('Not found', 404);
 
@@ -58,7 +56,6 @@ export async function onRequestPatch({ params, env, request }) {
   const ts = nowIso();
   let targetSlug = slug;
 
-  // Optional slug rename: copy every R2 object to the new prefix, then delete old.
   if (body.slug != null && body.slug !== slug) {
     const newSlug = String(body.slug).trim().toLowerCase();
     if (!isValidSlug(newSlug)) return error('Invalid new slug');
@@ -81,27 +78,23 @@ export async function onRequestPatch({ params, env, request }) {
     targetSlug = newSlug;
   }
 
-  const name = body.name != null ? String(body.name).trim() : null;
-  const enabled = body.enabled != null ? (body.enabled ? 1 : 0) : null;
+  const name    = body.name    != null ? String(body.name).trim() : null;
+  const enabled = body.enabled != null ? (body.enabled ? 1 : 0)  : null;
 
   await env.DB.prepare(
     `UPDATE saves
-        SET slug = ?,
-            name = COALESCE(?, name),
-            enabled = COALESCE(?, enabled),
-            updated_at = ?
+        SET slug = ?, name = COALESCE(?, name), enabled = COALESCE(?, enabled), updated_at = ?
       WHERE slug = ?`,
   ).bind(targetSlug, name, enabled, ts, slug).run();
 
   return json({ ok: true, slug: targetSlug });
 }
 
-export async function onRequestDelete({ params, env }) {
-  const slug = String(params.slug || '').toLowerCase();
+export async function handleSaveDelete(env, slug) {
+  slug = String(slug).toLowerCase();
   const row = await env.DB.prepare('SELECT slug FROM saves WHERE slug = ?').bind(slug).first();
   if (!row) return error('Not found', 404);
 
-  // Delete all stored files for this save.
   const listed = await env.BUCKET.list({ prefix: `saves/${slug}/` });
   for (const o of listed.objects) await env.BUCKET.delete(o.key);
 

@@ -3,7 +3,7 @@
 
 import { json, error, isValidSlug, nowIso, objectKey } from '../../_lib/util.js';
 
-export async function onRequestGet({ env }) {
+export async function handleSavesList(env) {
   const { results } = await env.DB.prepare(
     `SELECT s.slug, s.name, s.enabled, s.created_at, s.updated_at,
             s.size_bytes, s.asset_count,
@@ -14,7 +14,7 @@ export async function onRequestGet({ env }) {
   return json({ saves: results || [] });
 }
 
-export async function onRequestPost({ request, env }) {
+export async function handleSavesCreate(request, env) {
   let form;
   try {
     form = await request.formData();
@@ -24,7 +24,7 @@ export async function onRequestPost({ request, env }) {
 
   const slug = String(form.get('slug') || '').trim().toLowerCase();
   const name = String(form.get('name') || '').trim();
-  const fsp = form.get('fsp');
+  const fsp  = form.get('fsp');
 
   if (!isValidSlug(slug)) return error('Invalid slug (use a-z, 0-9, hyphens; not a reserved word)');
   if (!name) return error('Name is required');
@@ -33,7 +33,6 @@ export async function onRequestPost({ request, env }) {
   const existing = await env.DB.prepare('SELECT slug FROM saves WHERE slug = ?').bind(slug).first();
   if (existing) return error('That slug is already taken', 409);
 
-  // Validate the .fsp is parseable JSON with LEDs before storing anything.
   const fspText = fsp instanceof File ? await fsp.text() : fsp;
   let snap;
   try {
@@ -46,16 +45,14 @@ export async function onRequestPost({ request, env }) {
   let sizeBytes = new TextEncoder().encode(fspText).length;
   let assetCount = 0;
 
-  // Store the lean .fsp.
   await env.BUCKET.put(objectKey(slug, 'project.fsp'), fspText, {
     httpMetadata: { contentType: 'application/json' },
   });
 
-  // Store every asset:* file. Field name (after the prefix) becomes the R2 sub-key.
   for (const [field, value] of form.entries()) {
     if (!field.startsWith('asset:') || !(value instanceof File)) continue;
     const sub = field.slice('asset:'.length);
-    if (!/^[\w.-]+$/.test(sub)) continue; // keep keys filesystem-safe
+    if (!/^[\w.-]+$/.test(sub)) continue;
     const buf = await value.arrayBuffer();
     await env.BUCKET.put(objectKey(slug, sub), buf, {
       httpMetadata: { contentType: value.type || 'application/octet-stream' },

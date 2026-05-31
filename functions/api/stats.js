@@ -2,8 +2,7 @@
 
 import { json } from '../_lib/util.js';
 
-export async function onRequestGet({ env }) {
-  // Views per day over the last 30 days.
+export async function handleStats(env) {
   const daily = await env.DB.prepare(
     `SELECT substr(ts, 1, 10) AS day, COUNT(*) AS views
        FROM usage_events
@@ -12,7 +11,6 @@ export async function onRequestGet({ env }) {
       ORDER BY day ASC`,
   ).all();
 
-  // Views per save (top first).
   const perSave = await env.DB.prepare(
     `SELECT s.slug, s.name, COUNT(u.id) AS views
        FROM saves s
@@ -27,8 +25,8 @@ export async function onRequestGet({ env }) {
   ).first();
 
   return json({
-    daily: daily.results || [],
+    daily:   daily.results  || [],
     perSave: perSave.results || [],
-    totals: totals || { save_count: 0, total_views: 0 },
+    totals:  totals || { save_count: 0, total_views: 0 },
   });
 }
