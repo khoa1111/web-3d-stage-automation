@@ -17,6 +17,19 @@ function fmtDate(iso) {
   try { return new Date(iso).toLocaleDateString(); } catch { return iso; }
 }
 
+// Toggle a button into a loading state (spinner + disabled) and back.
+function setBtnLoading(btn, loading, busyLabel) {
+  if (!btn) return;
+  if (loading) {
+    if (btn.dataset.label == null) btn.dataset.label = btn.textContent;
+    btn.disabled = true;
+    btn.innerHTML = `<span class="inline-spinner" style="margin-right:6px"></span>${busyLabel || btn.dataset.label}`;
+  } else {
+    btn.disabled = false;
+    if (btn.dataset.label != null) { btn.textContent = btn.dataset.label; delete btn.dataset.label; }
+  }
+}
+
 // ---- Auth gate ----
 
 async function boot() {
@@ -45,13 +58,26 @@ $('#login-btn').addEventListener('click', async () => {
   const user = $('#login-user').value;
   const password = $('#login-pass').value;
   $('#login-err').textContent = '';
-  const r = await api('/api/auth/login', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ user, password }),
-  });
-  if (!r.ok) { $('#login-err').textContent = 'Invalid username or password.'; return; }
-  showPanel();
+  const btn = $('#login-btn');
+  setBtnLoading(btn, true, 'Signing in…');
+  try {
+    const r = await api('/api/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ user, password }),
+    });
+    if (!r.ok) {
+      $('#login-err').textContent = r.status === 401
+        ? 'Invalid username or password.'
+        : `Sign in failed (HTTP ${r.status}).`;
+      return;
+    }
+    showPanel();
+  } catch {
+    $('#login-err').textContent = 'Sign in failed (network error).';
+  } finally {
+    setBtnLoading(btn, false);
+  }
 });
 
 $('#login-pass').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#login-btn').click(); });
@@ -64,10 +90,24 @@ $('#logout-btn').addEventListener('click', async () => {
 // ---- Saves table ----
 
 async function loadSaves() {
-  const r = await api('/api/saves');
-  if (!r.ok) { if (r.status === 401) showLogin(); return; }
-  const { saves } = await r.json();
   const body = $('#saves-body');
+  $('#saves-empty').classList.add('hidden');
+  body.innerHTML = `<tr><td colspan="7" class="muted" style="padding:18px 10px">
+    <span class="inline-spinner" style="margin-right:8px"></span>Loading saves…</td></tr>`;
+
+  let r;
+  try {
+    r = await api('/api/saves');
+  } catch {
+    body.innerHTML = `<tr><td colspan="7" style="color:#ec8a8a; padding:18px 10px">Failed to load saves (network error).</td></tr>`;
+    return;
+  }
+  if (!r.ok) {
+    if (r.status === 401) { showLogin(); return; }
+    body.innerHTML = `<tr><td colspan="7" style="color:#ec8a8a; padding:18px 10px">Failed to load saves (HTTP ${r.status}).</td></tr>`;
+    return;
+  }
+  const { saves } = await r.json();
   body.innerHTML = '';
   $('#saves-empty').classList.toggle('hidden', saves.length > 0);
 
@@ -126,8 +166,11 @@ async function deleteSave(slug) {
 // ---- Stats + chart ----
 
 async function loadStats() {
-  const r = await api('/api/stats');
-  if (!r.ok) return;
+  const svg = $('#chart');
+  svg.innerHTML = '<text x="300" y="74" fill="rgba(244,241,228,.4)" font-size="12" text-anchor="middle">Loading…</text>';
+  let r;
+  try { r = await api('/api/stats'); } catch { svg.innerHTML = ''; return; }
+  if (!r.ok) { svg.innerHTML = ''; return; }
   const { daily, totals } = await r.json();
   $('#stat-saves').textContent = totals.save_count ?? 0;
   $('#stat-views').textContent = totals.total_views ?? 0;
@@ -178,17 +221,28 @@ $('#up-btn').addEventListener('click', async () => {
   for (const f of assets) fd.append(`asset:${safeKey(f.name)}`, f, f.name);
 
   const btn = $('#up-btn');
-  btn.disabled = true;
+  setBtnLoading(btn, true, 'Uploading…');
   try {
-    const r = await api('/api/saves', { method: 'POST', body: fd });
+    let r;
+    try {
+      r = await api('/api/saves', { method: 'POST', body: fd });
+    } catch {
+      $('#up-err').textContent = 'Upload failed — connection dropped. The file may exceed the server request-size limit.';
+      return;
+    }
     const data = await r.json().catch(() => ({}));
-    if (!r.ok) { $('#up-err').textContent = data.error || 'Upload failed.'; return; }
+    if (!r.ok) {
+      $('#up-err').textContent = r.status === 413
+        ? 'Upload too large — exceeds the server request-size limit. Try a smaller file.'
+        : (data.error || `Upload failed (HTTP ${r.status}).`);
+      return;
+    }
     toast(`Uploaded to /${slug}`, 'success', 4000);
     $('#up-name').value = ''; $('#up-slug').value = '';
     $('#up-fsp').value = ''; $('#up-assets').value = '';
     loadSaves(); loadStats();
   } finally {
-    btn.disabled = false;
+    setBtnLoading(btn, false);
   }
 });
 
