@@ -124,8 +124,8 @@ const DICT = {
     '3d.right': 'Phải',
     '3d.iso': 'ISO',
 
-    'hint.3d': '<kbd>Bấm</kbd> tô sáng · <kbd>+LED</kbd> đánh dấu · <kbd>Chuột phải</kbd> nhìn quanh · <kbd>Chuột giữa</kbd> kéo nền · nút <kbd>🖼</kbd> ở mỗi nhóm để thêm ảnh/video · HUD <kbd>◀ ▶ +</kbd> góc dưới-trái để đổi/thêm cảnh',
-    'hint.2d': '<kbd>H</kbd> kéo nền · <kbd>M</kbd> chỉnh texture · <kbd>R</kbd> xoay 90° · <kbd>Del</kbd> xóa · chọn nhóm rồi bấm <kbd>Import Image / Video</kbd> để thêm ảnh/video',
+    'hint.3d': '<kbd>Chuột trái</kbd> xoay · <kbd>Chuột phải</kbd> nhìn quanh · <kbd>Chuột giữa</kbd> kéo · <kbd>Lăn</kbd> zoom',
+    'hint.2d': '<kbd>H</kbd> kéo nền · <kbd>M</kbd> chỉnh texture · <kbd>R</kbd> xoay 90° · <kbd>Del</kbd> xóa · <kbd>Ctrl+Z</kbd> hoàn tác',
 
     'stat.leds': 'Số LED',
     'stat.totalPxW': 'Tổng px W',
@@ -155,8 +155,8 @@ const DICT = {
 
     'guide.l1': 'Trong SketchUp, <b>đặt tên nhóm LED</b> bắt đầu bằng "LED" rồi xuất ra <code>.dae</code> hoặc <code>.gltf</code> để mở tại đây.',
     'guide.l2': 'Bấm vào nhóm hoặc mesh trong khung 3D để đánh dấu. Bấm vào <b>nhóm có tên LED</b> để đánh dấu cả cụm. Dùng <b>Tự nhận diện</b> cho nhanh.',
-    'guide.l3': 'Chuyển sang <b>Mapping 2D</b>, tải ảnh/video tham chiếu, sau đó chọn nhóm và kéo các bảng cho khớp.',
-    'guide.l4': 'Bật <b>Xem trước</b> để xem video ánh xạ lên LED. <b>Lưu</b> dự án (Ctrl+S) để dùng lại lần sau.',
+    'guide.l3': 'Chuyển sang <b>Mapping 2D</b>. Chọn một nhóm, sau đó bấm nút <b>🖼</b> trong danh sách LED PANELS (hoặc nút <b>Import Image / Video</b> trên thanh công cụ) để tải ảnh/video tham chiếu. Kéo các bảng LED cho khớp với hình ảnh.',
+    'guide.l4': 'Dùng HUD <b>◀ ▶ +</b> ở góc dưới-trái màn hình 3D để tạo và chuyển đổi giữa các <b>cảnh</b> (mỗi cảnh lưu riêng ảnh/video đã tải). Bật <b>Xem trước</b> để xem video ánh xạ lên LED. <b>Lưu</b> dự án (Ctrl+S) để dùng lại.',
 
     'status.ready': 'Sẵn sàng. Mở mô hình 3D để bắt đầu.',
     'status.mode': 'Chế độ',
@@ -322,8 +322,8 @@ const DICT = {
     '3d.overlay.title': 'Project mapled onto 3D LED panels',
     '3d.front': 'F', '3d.top': 'T', '3d.left': 'L', '3d.right': 'R', '3d.iso': 'ISO',
 
-    'hint.3d': '<kbd>Click</kbd> highlight · <kbd>+LEDs</kbd> mark · <kbd>Right-drag</kbd> look · <kbd>Middle-drag</kbd> pan · <kbd>🖼</kbd> button on each group adds image/video · <kbd>◀ ▶ +</kbd> HUD (bottom-left) switches/adds scenes',
-    'hint.2d': '<kbd>H</kbd> pan · <kbd>M</kbd> edit texture · <kbd>R</kbd> rotate 90° · <kbd>Del</kbd> remove · pick a group then <kbd>Import Image / Video</kbd> to add media',
+    'hint.3d': '<kbd>Left-drag</kbd> orbit · <kbd>Right-drag</kbd> look · <kbd>Middle-drag</kbd> pan · <kbd>Scroll</kbd> zoom',
+    'hint.2d': '<kbd>H</kbd> pan · <kbd>M</kbd> edit texture · <kbd>R</kbd> rotate 90° · <kbd>Del</kbd> remove · <kbd>Ctrl+Z</kbd> undo',
 
     'stat.leds': 'LED Panels',
     'stat.totalPxW': 'Total px W',
@@ -353,8 +353,8 @@ const DICT = {
 
     'guide.l1': 'In SketchUp, <b>name your LED groups</b> "LED" then export as <code>.dae</code> or <code>.gltf</code> and open here.',
     'guide.l2': 'Click any group or mesh in the 3D view to mark it. Click a <b>LED-named group</b> to mark all panels inside at once. Use <b>Auto-detect</b> for quick detection.',
-    'guide.l3': 'Switch to <b>2D Mapping</b>, load a <b>Mapled</b> reference image or video, then drag panels to match.',
-    'guide.l4': 'Use <b>Preview</b> to see video mapped onto LEDs. <b>Save</b> your project (Ctrl+S) to resume later.',
+    'guide.l3': 'Switch to <b>2D Mapping</b>. Select a group, then click the <b>🖼</b> button in the LED PANELS list (or <b>Import Image / Video</b> in the toolbar) to load a reference image or video per group. Drag panels to align them.',
+    'guide.l4': 'Use the <b>◀ ▶ +</b> HUD (bottom-left of the 3D view) to create and switch between <b>scenes</b> — each scene stores its own media per group. Enable <b>Mapled overlay</b> to preview the video mapped onto LEDs. <b>Save</b> your project (Ctrl+S) to resume later.',
 
     'status.ready': 'Ready. Open a 3D model to begin.',
     'status.mode': 'Mode',
