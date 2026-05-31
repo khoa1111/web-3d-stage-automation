@@ -124,7 +124,7 @@ const DICT = {
     '3d.right': 'Phải',
     '3d.iso': 'ISO',
 
-    'hint.3d': '<kbd>Chuột trái</kbd> xoay · <kbd>Chuột phải</kbd> nhìn quanh · <kbd>Chuột giữa</kbd> kéo · <kbd>Lăn</kbd> zoom',
+    'hint.3d': '<kbd>Chuột trái</kbd> xoay · <kbd>Chuột giữa</kbd> nhìn quanh · <kbd>Chuột phải</kbd> kéo · <kbd>Lăn</kbd> zoom',
     'hint.2d': '<kbd>H</kbd> kéo nền · <kbd>M</kbd> chỉnh texture · <kbd>R</kbd> xoay 90° · <kbd>Del</kbd> xóa · <kbd>Ctrl+Z</kbd> hoàn tác',
 
     'stat.leds': 'Số LED',
@@ -322,7 +322,7 @@ const DICT = {
     '3d.overlay.title': 'Project mapled onto 3D LED panels',
     '3d.front': 'F', '3d.top': 'T', '3d.left': 'L', '3d.right': 'R', '3d.iso': 'ISO',
 
-    'hint.3d': '<kbd>Left-drag</kbd> orbit · <kbd>Right-drag</kbd> look · <kbd>Middle-drag</kbd> pan · <kbd>Scroll</kbd> zoom',
+    'hint.3d': '<kbd>Left-drag</kbd> orbit · <kbd>Middle-drag</kbd> look · <kbd>Right-drag</kbd> pan · <kbd>Scroll</kbd> zoom',
     'hint.2d': '<kbd>H</kbd> pan · <kbd>M</kbd> edit texture · <kbd>R</kbd> rotate 90° · <kbd>Del</kbd> remove · <kbd>Ctrl+Z</kbd> undo',
 
     'stat.leds': 'LED Panels',

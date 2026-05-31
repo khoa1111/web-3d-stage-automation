@@ -33,10 +33,10 @@ export class Viewer3D extends EventTarget {
     this.controls.minDistance = 1;
     this.controls.maxDistance = 500;
     this.controls.target.set(0, 0, 0);
-    // Middle mouse pans; left orbits; right is handled by us as "look around"
+    // Right mouse pans; left orbits; middle is handled by us as "look around"
     // (rotate the view in place without moving the camera).
-    this.controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: null };
-    this._look = null; // active right-drag look-around state
+    this.controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: null, RIGHT: THREE.MOUSE.PAN };
+    this._look = null; // active middle-drag look-around state
 
     this._setupLights();
     this._setupHelpers();
@@ -169,15 +169,15 @@ export class Viewer3D extends EventTarget {
     dom.addEventListener('contextmenu', (e) => e.preventDefault());
     dom.addEventListener('pointerdown', (e) => {
       this._dragStart = { x: e.clientX, y: e.clientY };
-      // Right mouse → look-around (rotate the view in place).
-      if (e.button === 2) {
+      // Middle mouse → look-around (rotate the view in place).
+      if (e.button === 1) {
         this._look = { x: e.clientX, y: e.clientY };
         try { dom.setPointerCapture(e.pointerId); } catch {}
         e.preventDefault();
       }
     });
     dom.addEventListener('pointerup', (e) => {
-      if (e.button === 2 && this._look) {
+      if (e.button === 1 && this._look) {
         this._look = null;
         try { dom.releasePointerCapture(e.pointerId); } catch {}
       }
