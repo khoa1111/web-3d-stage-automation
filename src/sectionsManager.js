@@ -113,6 +113,170 @@ export class SectionsManager {
     toast(t('toast.savedProject', { file }), 'success', 5000);
   }
 
+  // ---- Advanced save (persist to server, reachable at /<slug>) ----
+
+  // Gather the model + per-group media as real File objects plus a manifest
+  // (no base64). Manifest keys double as R2 sub-keys and form field names.
+  async _gatherAssetFiles() {
+    const files = [];               // { field, file }
+    const manifest = { model: null, media: {} };
+
+    const modelFile = this._hooks.getModelFile?.();
+    if (modelFile) {
+      const key = `model${this._ext(modelFile.name)}`;
+      manifest.model = { name: modelFile.name, type: modelFile.type || '', key };
+      files.push({ field: `asset:${key}`, file: modelFile });
+    }
+
+    let i = 0;
+    for (const [groupName, g] of this.editor.groupsWithState()) {
+      const f = g._sourceFile;
+      if (!f) continue;
+      const key = `media-${i++}-${this._safe(groupName)}${this._ext(f.name)}`;
+      manifest.media[groupName] = { name: f.name, type: f.type || '', key };
+      files.push({ field: `asset:${key}`, file: f });
+    }
+    return { files, manifest };
+  }
+
+  _ext(name) {
+    const m = String(name || '').match(/\.[A-Za-z0-9]+$/);
+    return m ? m[0].toLowerCase() : '';
+  }
+
+  _safe(s) {
+    return String(s || 'x').replace(/[^\w-]+/g, '_').slice(0, 40);
+  }
+
+  async openAdvancedSaveDialog() {
+    const dlg = this._dlgProjects;
+    if (!dlg) return;
+
+    // Skip the credential fields if an admin session is already active.
+    let authed = false;
+    try {
+      const r = await fetch('/api/auth/me');
+      authed = r.ok && (await r.json()).authenticated;
+    } catch {}
+
+    const suggest = this._suggestName();
+    const slugSuggest = this._suggestSlug();
+    const credBlock = authed ? '' : `
+          <label style="display:flex; flex-direction:column; gap:6px; font-size:12px">
+            <span style="color:var(--muted)">${this._txt('adv.user', 'Admin username')}</span>
+            <input id="adv-user" type="text" autocomplete="username"
+                   style="background:var(--bg-input); border:1px solid var(--border); color:var(--fg); padding:8px 10px; border-radius:6px; font-size:13px"/>
+          </label>
+          <label style="display:flex; flex-direction:column; gap:6px; font-size:12px">
+            <span style="color:var(--muted)">${this._txt('adv.pass', 'Admin password')}</span>
+            <input id="adv-pass" type="password" autocomplete="current-password"
+                   style="background:var(--bg-input); border:1px solid var(--border); color:var(--fg); padding:8px 10px; border-radius:6px; font-size:13px"/>
+          </label>`;
+
+    dlg.innerHTML = `
+      <form method="dialog" class="dlg-shell">
+        <div class="dlg-header"><span>◆ ${this._txt('adv.title', 'Publish project')}</span></div>
+        <div class="dlg-body" style="padding:16px 14px; display:flex; flex-direction:column; gap:14px; max-width:440px">
+          <p style="margin:0; font-size:12px; color:var(--muted); line-height:1.5">
+            ${this._txt('adv.desc', 'Saves this project + its assets to shared storage. Anyone with the link can open it.')}
+          </p>
+          ${credBlock}
+          <label style="display:flex; flex-direction:column; gap:6px; font-size:12px">
+            <span style="color:var(--muted)">${this._txt('save.name', 'Project name')}</span>
+            <input id="adv-name" type="text" value="${suggest}"
+                   style="background:var(--bg-input); border:1px solid var(--border); color:var(--fg); padding:8px 10px; border-radius:6px; font-size:13px"/>
+          </label>
+          <label style="display:flex; flex-direction:column; gap:6px; font-size:12px">
+            <span style="color:var(--muted)">${this._txt('adv.slug', 'Link (slug)')}</span>
+            <div style="display:flex; align-items:center; gap:4px; font-size:13px">
+              <span style="color:var(--muted)">/</span>
+              <input id="adv-slug" type="text" value="${slugSuggest}"
+                     style="flex:1; background:var(--bg-input); border:1px solid var(--border); color:var(--fg); padding:8px 10px; border-radius:6px; font-size:13px"/>
+            </div>
+          </label>
+        </div>
+        <div class="dlg-footer">
+          <button id="adv-cancel" type="button" class="btn">${this._txt('cancel', 'Cancel')}</button>
+          <button id="adv-ok" type="button" class="btn btn-primary">${this._txt('adv.publish', 'Publish')}</button>
+        </div>
+      </form>`;
+
+    const ok = dlg.querySelector('#adv-ok');
+    dlg.querySelector('#adv-cancel').addEventListener('click', () => dlg.close());
+    ok.addEventListener('click', async () => {
+      const name = (dlg.querySelector('#adv-name').value || '').trim();
+      const slug = (dlg.querySelector('#adv-slug').value || '').trim().toLowerCase();
+      if (!name) { toast(t('prompt.nameEmpty'), 'warn'); return; }
+      if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(slug)) {
+        toast(this._txt('adv.badSlug', 'Slug may only contain a-z, 0-9 and hyphens.'), 'warn');
+        return;
+      }
+      ok.disabled = true;
+      try {
+        if (!authed) {
+          const user = dlg.querySelector('#adv-user').value;
+          const password = dlg.querySelector('#adv-pass').value;
+          const lr = await fetch('/api/auth/login', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ user, password }),
+          });
+          if (!lr.ok) { toast(this._txt('adv.authFailed', 'Login failed.'), 'error'); return; }
+        }
+        await this._publish(name, slug);
+        dlg.close();
+      } catch (e) {
+        toast(t('toast.saveFailed', { err: e.message }), 'error');
+      } finally {
+        ok.disabled = false;
+      }
+    });
+    dlg.showModal();
+  }
+
+  async _publish(name, slug) {
+    const snap = this._capture(name);
+    const { files, manifest } = await this._gatherAssetFiles();
+    snap.assets = manifest;
+
+    const fd = new FormData();
+    fd.set('slug', slug);
+    fd.set('name', name);
+    fd.set('fsp', new Blob([JSON.stringify(snap)], { type: 'application/json' }), 'project.fsp');
+    for (const { field, file } of files) fd.append(field, file, file.name);
+
+    const r = await fetch('/api/saves', { method: 'POST', body: fd });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+    toast(this._txt('adv.published', 'Published to /{slug}').replace('{slug}', slug), 'success', 6000);
+  }
+
+  // Load a server-stored project by slug (called on boot for /<slug> URLs).
+  async loadFromServer(slug) {
+    const r = await fetch(`/api/saves/${encodeURIComponent(slug)}`);
+    if (!r.ok) {
+      toast(this._txt('adv.notFound', 'Project not found.'), 'error', 6000);
+      return false;
+    }
+    const { project, name } = await r.json();
+    // The restore path fetches asset.data; point it at the served URLs.
+    if (project.assets?.model?.url) project.assets.model.data = project.assets.model.url;
+    if (project.assets?.media) {
+      for (const g of Object.keys(project.assets.media)) {
+        const a = project.assets.media[g];
+        if (a?.url) a.data = a.url;
+      }
+    }
+    await this._applyWithModel(project, name || slug);
+    return true;
+  }
+
+  _suggestSlug() {
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    return `saved-${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
+  }
+
   async _gatherAssets() {
     const out = { model: null, media: {} };
 

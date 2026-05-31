@@ -1,6 +1,9 @@
-# wrangler files
+# Cloudflare dev state & secrets
 .wrangler
+.wrangler/
+.dev.vars
 .dev.vars*
 !.dev.vars.example
 .env*
 !.env.example
+node_modules/

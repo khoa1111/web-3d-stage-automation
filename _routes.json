@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "include": ["/*"],
+  "exclude": [
+    "/",
+    "/index.html",
+    "/admin",
+    "/admin.html",
+    "/assets/*",
+    "/src/*",
+    "/styles/*",
+    "/favicon.ico",
+    "/CNAME",
+    "/README.md"
+  ]
+}

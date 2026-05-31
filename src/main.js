@@ -738,7 +738,12 @@ editor.addEventListener('group-changed', () => { videoSync.refresh(); updateImpo
 editor.addEventListener('mapled-changed', () => videoSync.refresh());
 
 // ============ Save / Open project ============
-$('#btn-save-project').addEventListener('click', () => sections.openSaveDialog());
+// Plain click → download a .fsp file. Ctrl/Cmd-click → publish to the server
+// (advanced save), reachable at /<slug>.
+$('#btn-save-project').addEventListener('click', (e) => {
+  if (e.ctrlKey || e.metaKey) sections.openAdvancedSaveDialog();
+  else sections.openSaveDialog();
+});
 $('#btn-open-project').addEventListener('click', () => sections.openOpenDialog());
 
 // ============ Drag & drop ============
@@ -769,7 +774,8 @@ window.addEventListener('keydown', (e) => {
   }
   if (mod && e.key.toLowerCase() === 's') {
     e.preventDefault();
-    sections.openSaveDialog();
+    if (e.shiftKey) sections.openAdvancedSaveDialog();
+    else sections.openSaveDialog();
     return;
   }
   if (mod && e.key.toLowerCase() === 'o') {
@@ -825,9 +831,16 @@ updateModeStatus();
 updateFreezeAllLabel();
 rebuildGroupDropdown();
 
-// Start auto-save & offer restore from previous session.
+// Start auto-save. If the URL points at a published project (/<slug>), load it;
+// otherwise offer to restore the previous local session.
 sections.startAutoSave();
-sections.maybeOfferRestore();
+const _slug = location.pathname.replace(/^\/+|\/+$/g, '');
+if (_slug && /^[a-z0-9][a-z0-9-]{0,62}$/.test(_slug)) {
+  showLoading(t('toast.loaded'));
+  sections.loadFromServer(_slug).finally(() => hideLoading());
+} else {
+  sections.maybeOfferRestore();
+}
 
 // Expose for debugging and for the UI's internal handlers (lock toggle uses it).
 window.__app = { ledManager, viewer, editor, ui, undo, sections, scenes, importMapledForGroup, utils: { toast } };
