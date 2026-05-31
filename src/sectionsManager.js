@@ -480,10 +480,23 @@ export class SectionsManager {
           </div>
         </div>`;
       dlg.showModal();
-      dlg.querySelector('#restore-yes').addEventListener('click', () => {
+      dlg.querySelector('#restore-yes').addEventListener('click', async () => {
+        dlg.close();
+        // The 3D model isn't part of the (light) autosave, so ask the user to
+        // re-select the original model file. Loading it first lets the restored
+        // LEDs re-link to the freshly imported meshes by name. Skip the prompt
+        // if a matching model is already loaded.
+        const meshUuids = new Set((snap.leds || []).map((l) => l.meshUuid).filter(Boolean));
+        const meshNames = new Set((snap.leds || []).map((l) => l.name).filter(Boolean));
+        if (!this._currentModelCovers(meshUuids, meshNames)) {
+          const picked = await this._promptForModelFile();
+          if (picked) {
+            try { await this._hooks.loadModelFromFile?.(picked); }
+            catch (e) { toast(t('toast.openFailed', { err: e.message }), 'error'); }
+          }
+        }
         this._apply(snap);
         toast('Session restored. Reload the mapled image/video if needed.', 'success', 5000);
-        dlg.close();
       });
       dlg.querySelector('#restore-no').addEventListener('click', () => dlg.close());
     } catch {}
