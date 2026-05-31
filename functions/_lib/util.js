@@ -1,4 +1,4 @@
-// Shared helpers for Pages Functions.
+// Shared helpers for the Worker API handlers.
 
 export function json(data, status = 200, headers = {}) {
   return new Response(JSON.stringify(data), {

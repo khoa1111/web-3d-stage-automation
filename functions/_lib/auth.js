@@ -1,6 +1,6 @@
 // Authentication helpers: PBKDF2 password verification + HMAC session tokens.
 //
-// Secrets (set via `wrangler pages secret put`):
+// Secrets (set via `wrangler secret put`):
 //   ADMIN_USER           plain admin username
 //   ADMIN_PASSWORD_HASH  format: pbkdf2$<iterations>$<saltHex>$<hashHex>
 //                        (generate with scripts/hash-password.mjs)
