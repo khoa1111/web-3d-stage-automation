@@ -1,8 +1,11 @@
 // GET  /api/saves        list all saves (admin) with view counts
-// POST /api/saves        create a save from multipart form (admin)
+// POST /api/saves        create a save (admin); writes the lean .fsp + meta and
+//                        returns presigned R2 PUT URLs so the browser uploads
+//                        large assets directly to R2 (bypassing the Worker).
 
 import { json, error, isValidSlug, nowIso, objectKey } from '../../_lib/util.js';
 import { getMeta, putMeta, listAllMeta } from '../../_lib/meta.js';
+import { presignPut, canPresign } from '../../_lib/r2presign.js';
 
 export async function handleSavesList(env) {
   const metas = await listAllMeta(env);
@@ -20,60 +23,54 @@ export async function handleSavesList(env) {
 }
 
 export async function handleSavesCreate(request, env) {
-  let form;
-  try {
-    form = await request.formData();
-  } catch {
-    return error('Expected multipart form data');
+  if (!canPresign(env)) {
+    return error('Server not configured for uploads (missing R2 S3 credentials).', 500);
   }
 
-  const slug = String(form.get('slug') || '').trim().toLowerCase();
-  const name = String(form.get('name') || '').trim();
-  const fsp  = form.get('fsp');
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return error('Expected a JSON body');
+  }
+
+  const slug   = String(body.slug || '').trim().toLowerCase();
+  const name   = String(body.name || '').trim();
+  const snap   = body.fsp;
+  const assets = Array.isArray(body.assets) ? body.assets : [];
 
   if (!isValidSlug(slug)) return error('Invalid slug (use a-z, 0-9, hyphens; not a reserved word)');
   if (!name) return error('Name is required');
-  if (!(fsp instanceof File) && typeof fsp !== 'string') return error('Missing project (.fsp) data');
+  if (!snap || !Array.isArray(snap.leds)) return error('Project file has no LED data');
 
   const existing = await getMeta(env, slug);
   if (existing) return error('That slug is already taken', 409);
 
-  const fspText = fsp instanceof File ? await fsp.text() : fsp;
-  let snap;
-  try {
-    snap = JSON.parse(fspText);
-  } catch {
-    return error('Project file is not valid JSON');
-  }
-  if (!snap || !Array.isArray(snap.leds)) return error('Project file has no LED data');
-
+  const fspText = JSON.stringify(snap);
   let sizeBytes = new TextEncoder().encode(fspText).length;
-  let assetCount = 0;
 
+  // The .fsp is small JSON, so it goes straight through the Worker.
   await env.BUCKET.put(objectKey(slug, 'project.fsp'), fspText, {
     httpMetadata: { contentType: 'application/json' },
   });
 
-  for (const [field, value] of form.entries()) {
-    if (!field.startsWith('asset:') || !(value instanceof File)) continue;
-    const sub = field.slice('asset:'.length);
-    if (!/^[\w.-]+$/.test(sub)) continue;
-    const buf = await value.arrayBuffer();
-    await env.BUCKET.put(objectKey(slug, sub), buf, {
-      httpMetadata: { contentType: value.type || 'application/octet-stream' },
-      customMetadata: { name: value.name || sub },
-    });
-    sizeBytes += buf.byteLength;
-    assetCount += 1;
+  // Each declared asset gets a presigned PUT URL; the browser uploads to R2.
+  const uploads = [];
+  for (const a of assets) {
+    const key = String(a?.key || '');
+    if (!/^[\w.-]+$/.test(key)) continue;
+    sizeBytes += Math.max(0, Number(a.size) || 0);
+    uploads.push({ key, url: await presignPut(env, objectKey(slug, key), { expires: 3600 }) });
   }
 
+  // Created disabled; the client enables it once every asset upload succeeds.
   const ts = nowIso();
   await putMeta(env, slug, {
-    slug, name, enabled: 1,
+    slug, name, enabled: 0,
     created_at: ts, updated_at: ts,
-    size_bytes: sizeBytes, asset_count: assetCount,
+    size_bytes: sizeBytes, asset_count: uploads.length,
     views: 0, daily_views: {},
   });
 
-  return json({ ok: true, slug, name, url: `/${slug}` }, 201);
+  return json({ ok: true, slug, name, url: `/${slug}`, uploads }, 201);
 }

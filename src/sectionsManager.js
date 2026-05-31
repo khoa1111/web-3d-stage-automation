@@ -254,7 +254,7 @@ export class SectionsManager {
           }
         }
         setStatus(this._txt('adv.uploading', 'Uploading project + assets…'), 'loading');
-        await this._publish(name, slug);
+        await this._publish(name, slug, (msg) => setStatus(msg, 'loading'));
         setStatus(this._txt('adv.published', 'Published to /{slug}').replace('{slug}', slug), 'done');
         toast(this._txt('adv.published', 'Published to /{slug}').replace('{slug}', slug), 'success', 6000);
         setTimeout(() => dlg.close(), 700);
@@ -266,32 +266,59 @@ export class SectionsManager {
     dlg.showModal();
   }
 
-  async _publish(name, slug) {
+  async _publish(name, slug, onProgress) {
     const snap = this._capture(name);
     const { files, manifest } = await this._gatherAssetFiles();
     snap.assets = manifest;
 
-    const fd = new FormData();
-    fd.set('slug', slug);
-    fd.set('name', name);
-    fd.set('fsp', new Blob([JSON.stringify(snap)], { type: 'application/json' }), 'project.fsp');
-    for (const { field, file } of files) fd.append(field, file, file.name);
-
-    let r;
-    try {
-      r = await fetch('/api/saves', { method: 'POST', body: fd });
-    } catch (netErr) {
-      // fetch() rejects on network failure / connection reset (e.g. the upload
-      // exceeded the server's request-body limit and the connection was cut).
-      const err = new Error(netErr.message);
-      err.network = true;
-      throw err;
-    }
+    // 1. Create the save (small JSON) and get presigned R2 upload URLs.
+    const assetsMeta = files.map(({ field, file }) => ({
+      key: field.slice('asset:'.length),
+      size: file.size,
+    }));
+    const r = await fetch('/api/saves', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ slug, name, fsp: snap, assets: assetsMeta }),
+    });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) {
       const err = new Error(data.error || `HTTP ${r.status}`);
       err.status = r.status;
       throw err;
+    }
+    const urlByKey = new Map((data.uploads || []).map((u) => [u.key, u.url]));
+
+    // 2. Upload each asset directly to R2 via its presigned URL. Roll back the
+    //    save if any upload fails so we never leave a half-published project.
+    try {
+      let i = 0;
+      for (const { field, file } of files) {
+        const key = field.slice('asset:'.length);
+        const put = urlByKey.get(key);
+        if (!put) continue;
+        i += 1;
+        onProgress?.(this._txt('adv.uploadingN', 'Uploading asset {i}/{n}…')
+          .replace('{i}', i).replace('{n}', files.length));
+        const pr = await fetch(put, {
+          method: 'PUT',
+          body: file,
+          headers: { 'content-type': file.type || 'application/octet-stream' },
+        });
+        if (!pr.ok) throw new Error(`Asset upload failed (HTTP ${pr.status})`);
+      }
+      // 3. All assets in place — enable the save.
+      onProgress?.(this._txt('adv.finalizing', 'Finalizing…'));
+      await fetch(`/api/saves/${encodeURIComponent(slug)}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ enabled: true }),
+      });
+    } catch (uploadErr) {
+      // Best-effort rollback of the reserved (still-disabled) save.
+      try { await fetch(`/api/saves/${encodeURIComponent(slug)}`, { method: 'DELETE' }); } catch {}
+      uploadErr.upload = true;
+      throw uploadErr;
     }
   }
 
@@ -301,9 +328,16 @@ export class SectionsManager {
       return this._txt('adv.tooLarge',
         'Upload too large — the server rejected it (request size limit). Try a smaller model/media file.');
     }
-    if (e.network) {
-      return this._txt('adv.network',
-        'Upload failed — connection dropped. The file may be too large for the server limit, or your network failed.');
+    // An asset PUT that fails with no HTTP status is almost always the R2
+    // bucket missing a CORS rule for this site, or the network dropping.
+    if (e.upload && e instanceof TypeError) {
+      return this._txt('adv.cors',
+        'Direct upload to storage was blocked — the R2 bucket needs a CORS rule allowing PUT from this site (see README).');
+    }
+    if (e.upload || e.network) {
+      return this._txt('adv.uploadFailed',
+        'Asset upload failed. Check your connection and try again.') +
+        (e.message ? ` (${e.message})` : '');
     }
     const base = this._txt('adv.failed', 'Publish failed');
     return e.message ? `${base}: ${e.message}` : base;

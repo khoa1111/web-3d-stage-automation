@@ -214,29 +214,66 @@ $('#up-btn').addEventListener('click', async () => {
   if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(slug)) { $('#up-err').textContent = 'Invalid slug.'; return; }
   if (!fspFile) { $('#up-err').textContent = 'Pick a .fsp file.'; return; }
 
-  const fd = new FormData();
-  fd.set('slug', slug);
-  fd.set('name', name);
-  fd.set('fsp', fspFile, 'project.fsp');
-  for (const f of assets) fd.append(`asset:${safeKey(f.name)}`, f, f.name);
-
   const btn = $('#up-btn');
   setBtnLoading(btn, true, 'Uploading…');
   try {
-    let r;
+    let snap;
     try {
-      r = await api('/api/saves', { method: 'POST', body: fd });
+      snap = JSON.parse(await fspFile.text());
     } catch {
-      $('#up-err').textContent = 'Upload failed — connection dropped. The file may exceed the server request-size limit.';
+      $('#up-err').textContent = 'The .fsp file is not valid JSON.';
       return;
     }
+
+    // Match each asset file to its key in the project's asset manifest by
+    // filename, so the keys the project expects line up with what we upload.
+    const wanted = collectAssetKeys(snap);
+    const items = assets.map((f) => ({
+      file: f,
+      key: wanted.get(f.name) || safeKey(f.name),
+    }));
+
+    // 1. Create the save + get presigned URLs.
+    const r = await api('/api/saves', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        slug, name, fsp: snap,
+        assets: items.map((it) => ({ key: it.key, size: it.file.size })),
+      }),
+    });
     const data = await r.json().catch(() => ({}));
-    if (!r.ok) {
-      $('#up-err').textContent = r.status === 413
-        ? 'Upload too large — exceeds the server request-size limit. Try a smaller file.'
-        : (data.error || `Upload failed (HTTP ${r.status}).`);
+    if (!r.ok) { $('#up-err').textContent = data.error || `Upload failed (HTTP ${r.status}).`; return; }
+    const urlByKey = new Map((data.uploads || []).map((u) => [u.key, u.url]));
+
+    // 2. Upload assets directly to R2; roll back on failure.
+    try {
+      let i = 0;
+      for (const it of items) {
+        const put = urlByKey.get(it.key);
+        if (!put) continue;
+        i += 1;
+        setBtnLoading(btn, true, `Uploading ${i}/${items.length}…`);
+        const pr = await fetch(put, {
+          method: 'PUT',
+          body: it.file,
+          headers: { 'content-type': it.file.type || 'application/octet-stream' },
+        });
+        if (!pr.ok) throw new Error(`asset upload failed (HTTP ${pr.status})`);
+      }
+      await api(`/api/saves/${encodeURIComponent(slug)}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ enabled: true }),
+      });
+    } catch (e) {
+      try { await api(`/api/saves/${encodeURIComponent(slug)}`, { method: 'DELETE' }); } catch {}
+      $('#up-err').textContent = (e instanceof TypeError)
+        ? 'Direct upload to storage was blocked — the R2 bucket needs a CORS rule allowing PUT from this site (see README).'
+        : `Upload failed — ${e.message}`;
       return;
     }
+
     toast(`Uploaded to /${slug}`, 'success', 4000);
     $('#up-name').value = ''; $('#up-slug').value = '';
     $('#up-fsp').value = ''; $('#up-assets').value = '';
@@ -245,6 +282,20 @@ $('#up-btn').addEventListener('click', async () => {
     setBtnLoading(btn, false);
   }
 });
+
+// Map original filename -> manifest key, from a project's asset manifest.
+function collectAssetKeys(snap) {
+  const map = new Map();
+  const a = snap?.assets;
+  if (a?.model?.key && a.model?.name) map.set(a.model.name, a.model.key);
+  if (a?.media) {
+    for (const g of Object.keys(a.media)) {
+      const m = a.media[g];
+      if (m?.key && m?.name) map.set(m.name, m.key);
+    }
+  }
+  return map;
+}
 
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => (

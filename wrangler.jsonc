@@ -20,7 +20,7 @@
   "r2_buckets": [
     {
       "binding": "BUCKET",
-      "bucket_name": "stage-assets"
+      "bucket_name": "web-3d-stage-automation"
     }
   ]
 }

@@ -149,10 +149,12 @@ Ngoài việc tải file `.fsp` về máy, dự án có thể **xuất bản (pu
 | Thành phần | Vai trò |
 |---|---|
 | **Cloudflare Workers** (`worker.js`) | API + định tuyến `/<slug>` + phục vụ asset tĩnh (`ASSETS`) |
-| **R2** (`BUCKET`) | Lưu `project.fsp`, file asset, và `meta.json` (metadata + lượt xem) theo prefix `saves/<slug>/` |
-| Secrets | `ADMIN_USER`, `ADMIN_PASSWORD_HASH`, `SESSION_SECRET` |
+| **R2** (`BUCKET`, bucket `web-3d-stage-automation`) | Lưu `project.fsp`, file asset, và `meta.json` (metadata + lượt xem) theo prefix `saves/<slug>/` |
+| Secrets | `ADMIN_USER`, `ADMIN_PASSWORD_HASH`, `SESSION_SECRET`, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME` |
 
 > Không dùng D1 — toàn bộ metadata (tên, bật/tắt, lượt xem theo ngày) lưu trong `saves/<slug>/meta.json` trên R2.
+
+> **Tải tệp lớn:** asset (model 3D, ảnh/video) được trình duyệt tải **thẳng lên R2** qua presigned URL (SigV4), không đi qua Worker — nên không bị giới hạn 100MB request body / 128MB RAM của Worker (hỗ trợ tới ~5GB/tệp). Vì vậy cần 4 secret `R2_*` và một quy tắc **CORS** trên bucket (xem dưới).
 
 ### Tài khoản admin
 
@@ -170,18 +172,43 @@ Không có user/password mặc định — bạn tự cấu hình qua 3 secret �
 ### Triển khai lần đầu
 
 ```bash
-# 1. Tạo bucket R2
-wrangler r2 bucket create stage-assets
+# 1. Tạo bucket R2 (tên phải trùng phạm vi của R2 API token)
+wrangler r2 bucket create web-3d-stage-automation
 
-# 2. Đặt secrets
+# 2. Đặt secrets đăng nhập
 echo "admin"                          | wrangler secret put ADMIN_USER
 node scripts/hash-password.mjs 'mật-khẩu-của-bạn' | wrangler secret put ADMIN_PASSWORD_HASH
 openssl rand -hex 32                  | wrangler secret put SESSION_SECRET
 
-# 3. Deploy
+# 3. Đặt secrets R2 (lấy từ R2 → Manage R2 API Tokens → S3 credentials)
+echo "<account-id>"        | wrangler secret put R2_ACCOUNT_ID        # <id> trong <id>.r2.cloudflarestorage.com
+echo "<access-key-id>"     | wrangler secret put R2_ACCESS_KEY_ID
+echo "<secret-access-key>" | wrangler secret put R2_SECRET_ACCESS_KEY
+echo "web-3d-stage-automation" | wrangler secret put R2_BUCKET_NAME
+
+# 4. Đặt CORS cho bucket để trình duyệt PUT thẳng lên R2 (xem cors.json)
+wrangler r2 bucket cors put web-3d-stage-automation --file cors.json
+
+# 5. Deploy
 wrangler deploy
 #    rồi thêm domain stage-preview.felic.studio trong dashboard Workers.
 ```
+
+**CORS** (`cors.json`) — cho phép `PUT` từ origin của trang. Sửa `AllowedOrigins`
+cho đúng domain thật của bạn:
+
+```json
+[
+  {
+    "AllowedOrigins": ["https://stage-preview.felic.studio", "http://localhost:8787"],
+    "AllowedMethods": ["PUT"],
+    "AllowedHeaders": ["content-type"],
+    "MaxAgeSeconds": 3600
+  }
+]
+```
+
+> Nếu thiếu CORS, việc xuất bản sẽ báo lỗi "Direct upload to storage was blocked…".
 
 ### Chạy thử local
 
@@ -190,6 +217,7 @@ wrangler deploy
 #   ADMIN_USER=admin
 #   ADMIN_PASSWORD_HASH=<output của hash-password.mjs>
 #   SESSION_SECRET=local-dev-secret
+#   R2_ACCOUNT_ID / R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY / R2_BUCKET_NAME
 wrangler dev
 ```
 
