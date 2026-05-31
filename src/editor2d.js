@@ -53,8 +53,13 @@ export class Editor2D extends EventTarget {
     this._mode = null;
     this._dragOrigin = null;
     this._dragLed = null;
+    this._dragGroup = null;   // [{led, x0, y0}] for moving a multi-selection together
     this._dragStart = null;
     this._lastPointer = null;
+    this._marquee = null;     // { wx0, wy0, wx1, wy1, additive, base, moved }
+
+    // Solo: when on, only the active group's LEDs are shown (default on).
+    this._solo = true;
 
     this._mapledEmitTimer = 0;
 
@@ -69,13 +74,55 @@ export class Editor2D extends EventTarget {
   // ============ Per-group mapled accessors ============
   _ensureGroup(name) {
     if (!this._groups.has(name)) {
-      this._groups.set(name, { image: null, x: 60, y: 60, scale: 1, opacity: 0.6, overlayHidden: false });
+      this._groups.set(name, { image: null, x: 60, y: 60, scale: 1, opacity: 0.6, overlayHidden: false, flipH: false, flipV: false, rotation: 0 });
     }
     return this._groups.get(name);
   }
 
   // Iterate (groupName, state) pairs for every group that has any state.
   groupsWithState() { return [...this._groups.entries()]; }
+
+  // ============ Scene support ============
+  // The per-group media map IS the active scene's content; the SceneManager
+  // swaps whole maps in/out to change scenes.
+  getGroupsMap() { return this._groups; }
+  setGroupsMap(map) {
+    // Pause EVERY video in the outgoing scene (not just the active group's) so
+    // off-screen scenes stop decoding/uploading frames after a swap.
+    for (const [, g] of this._groups) {
+      if (g.image instanceof HTMLVideoElement && !g.image.paused) {
+        try { g.image.pause(); } catch {}
+      }
+    }
+    this._stopVideoLoop();
+    this._groups = map instanceof Map ? map : new Map();
+    const cur = this._currentMapled();
+    this._video = (cur?.image instanceof HTMLVideoElement) ? cur.image : null;
+    this.render();
+    this.dispatchEvent(new CustomEvent('mapled-changed', { detail: { group: this._activeKey() } }));
+  }
+
+  // Deep-ish clone of a group-media map: media elements are recreated from the
+  // same source URL so each scene owns independent <img>/<video> elements.
+  static cloneGroupsMap(src) {
+    const out = new Map();
+    for (const [name, s] of src.entries()) {
+      const c = { x: s.x, y: s.y, scale: s.scale, opacity: s.opacity, overlayHidden: s.overlayHidden, flipH: !!s.flipH, flipV: !!s.flipV, rotation: s.rotation || 0, _sourceFile: s._sourceFile, image: null };
+      if (s.image && s.image.src) {
+        if (s.image instanceof HTMLVideoElement) {
+          const v = document.createElement('video');
+          v.src = s.image.src; v.loop = s.image.loop; v.muted = true; v.playsInline = true; v.crossOrigin = 'anonymous';
+          c.image = v;
+        } else {
+          const img = new Image();
+          img.src = s.image.src;
+          c.image = img;
+        }
+      }
+      out.set(name, c);
+    }
+    return out;
+  }
 
   // Drop a group's mapled state (used when un-grouping or removing the group).
   forgetGroup(name) {
@@ -300,6 +347,95 @@ export class Editor2D extends EventTarget {
     return this.ledManager.list().filter(l => (l.group || '') === this.activeGroup);
   }
 
+  setSolo(on) {
+    this._solo = !!on;
+    this.render();
+    this.dispatchEvent(new CustomEvent('solo-changed', { detail: this._solo }));
+  }
+  getSolo() { return this._solo; }
+
+  // ============ Flip ============
+  // What a flip should act on, given the current tool / selection:
+  // the mapled image when the Move tool is active or nothing is selected,
+  // otherwise the selected LEDs.
+  flipTarget() {
+    if (this._tool === 'mapled') return 'mapled';
+    if (this.ledManager.selection.size > 0) return 'leds';
+    return 'mapled';
+  }
+
+  // Rotate the active group's mapled image/video by `rad` (default 90°).
+  rotateMapled(rad = Math.PI / 2) {
+    const g = this._currentMapled();
+    if (!g || !g.image) return false;
+    g.rotation = ((g.rotation || 0) + rad) % (Math.PI * 2);
+    this.render();
+    this._emitMapledChanged();
+    return true;
+  }
+
+  // Mirror the active group's mapled image horizontally / vertically.
+  flipMapled(axis) {
+    const g = this._currentMapled();
+    if (!g || !g.image) return false;
+    if (axis === 'h') g.flipH = !g.flipH;
+    else g.flipV = !g.flipV;
+    this.render();
+    this._emitMapledChanged();
+    return true;
+  }
+
+  // Mirror the selected LEDs' positions across their shared bounding box.
+  flipSelectedLeds(axis) {
+    const ids = [...this.ledManager.selection];
+    const leds = ids.map(id => this.ledManager.get(id)).filter(l => l && !l.locked);
+    if (!leds.length) return false;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const l of leds) {
+      x0 = Math.min(x0, l.map2d.x); y0 = Math.min(y0, l.map2d.y);
+      x1 = Math.max(x1, l.map2d.x + l.map2d.w); y1 = Math.max(y1, l.map2d.y + l.map2d.h);
+    }
+    for (const l of leds) {
+      const m = l.map2d;
+      if (axis === 'h') m.x = (x0 + x1) - (m.x + m.w);
+      else m.y = (y0 + y1) - (m.y + m.h);
+      // Mirror any rotation so the panel orientation flips too.
+      if (m.rotation) m.rotation = -m.rotation;
+    }
+    this.ledManager._emit('change');
+    return true;
+  }
+
+  // LEDs that should be drawn: skips object-hierarchy-hidden LEDs, and (when
+  // Solo is on and a specific group is active) anything outside that group.
+  _visibleLeds() {
+    const solo = this._solo && this.activeGroup !== GROUP_ALL;
+    return this.ledManager.list().filter((led) => {
+      if (led.hidden) return false;
+      if (solo && (led.group || '') !== this.activeGroup) return false;
+      return true;
+    });
+  }
+
+  // LEDs whose bounding box intersects a world-space rectangle, respecting the
+  // same interactivity rules as hit-testing (active group, locks, visibility).
+  _ledsInRect(x0, y0, x1, y1) {
+    const xa = Math.min(x0, x1), xb = Math.max(x0, x1);
+    const ya = Math.min(y0, y1), yb = Math.max(y0, y1);
+    const solo = this._solo && this.activeGroup !== GROUP_ALL;
+    const out = [];
+    for (const led of this.ledManager.list()) {
+      if (led.locked || led.hidden) continue;
+      if (this.activeGroup !== GROUP_ALL && (led.group || '') !== this.activeGroup) continue;
+      if (solo && (led.group || '') !== this.activeGroup) continue;
+      const cs = this._ledCorners(led);
+      let lx0 = Infinity, ly0 = Infinity, lx1 = -Infinity, ly1 = -Infinity;
+      for (const c of cs) { lx0 = Math.min(lx0, c.x); ly0 = Math.min(ly0, c.y); lx1 = Math.max(lx1, c.x); ly1 = Math.max(ly1, c.y); }
+      if (lx1 >= xa && lx0 <= xb && ly1 >= ya && ly0 <= yb) out.push(led);
+    }
+    return out;
+  }
+
   // ============ Hit-testing ============
   _hitTest(wx, wy) {
     if (this._tool === 'mapled') return this._hitTestMapled(wx, wy);
@@ -400,9 +536,44 @@ export class Editor2D extends EventTarget {
     });
   }
 
-  _snap(v) {
-    if (!this.snapToGrid) return v;
-    return Math.round(v / this.gridSize) * this.gridSize;
+  // Grid snapping was replaced by object (edge/corner) snapping — kept as a
+  // pass-through so resize math stays unchanged.
+  _snap(v) { return v; }
+
+  // Ids of the LEDs currently being dragged (the whole selection for a group
+  // move, otherwise just the primary).
+  _draggingIds() {
+    if (this._dragGroup && this._dragGroup.length) return new Set(this._dragGroup.map((g) => g.led.id));
+    return new Set(this._dragLed ? [this._dragLed.id] : []);
+  }
+
+  // Snap the proposed top-left (x,y) of `led` so its edges/centres/corners line
+  // up with nearby LEDs. Returns the {dx,dy} nudge to apply. Snaps to the
+  // closest matching edge within a pixel threshold on each axis independently
+  // (so corner alignment falls out naturally).
+  _computeObjectSnap(led, x, y) {
+    if (!this.snapToGrid) return { dx: 0, dy: 0 };
+    const TH = 8 / this.viewScale;
+    const w = led.map2d.w, h = led.map2d.h;
+    const movX = [x, x + w / 2, x + w];
+    const movY = [y, y + h / 2, y + h];
+    const excl = this._draggingIds();
+    let bestDx = null, bestDy = null;
+    for (const other of this._visibleLeds()) {
+      if (excl.has(other.id)) continue;
+      const m = other.map2d;
+      const oX = [m.x, m.x + m.w / 2, m.x + m.w];
+      const oY = [m.y, m.y + m.h / 2, m.y + m.h];
+      for (const a of movX) for (const b of oX) {
+        const d = b - a;
+        if (Math.abs(d) <= TH && (bestDx === null || Math.abs(d) < Math.abs(bestDx))) bestDx = d;
+      }
+      for (const a of movY) for (const b of oY) {
+        const d = b - a;
+        if (Math.abs(d) <= TH && (bestDy === null || Math.abs(d) < Math.abs(bestDy))) bestDy = d;
+      }
+    }
+    return { dx: bestDx || 0, dy: bestDy || 0 };
   }
 
   // ============ Event handling ============
@@ -451,9 +622,16 @@ export class Editor2D extends EventTarget {
       return;
     }
 
-    // Empty canvas just clears selection.
+    // Empty canvas (select tool): begin a marquee rubber-band selection. A
+    // plain click without drag falls through to clearing the selection on up.
     if (!hit) {
-      if (!e.shiftKey) this.ledManager.clearSelection();
+      this._mode = 'marquee';
+      this._marquee = {
+        wx0: w.x, wy0: w.y, wx1: w.x, wy1: w.y,
+        additive: e.shiftKey,
+        base: new Set(this.ledManager.selection),
+        moved: false,
+      };
       return;
     }
 
@@ -469,6 +647,16 @@ export class Editor2D extends EventTarget {
       x: m.x, y: m.y, w: m.w, h: m.h, rotation: m.rotation,
       worldDown: w,
     };
+    // For a body drag, capture the origin of every selected LED so the whole
+    // selection moves together (resize / rotate stay single-LED).
+    if (hit.kind === 'drag') {
+      this._dragGroup = [...this.ledManager.selection]
+        .map((id) => this.ledManager.get(id))
+        .filter((l) => l && !l.locked)
+        .map((l) => ({ led: l, x0: l.map2d.x, y0: l.map2d.y }));
+    } else {
+      this._dragGroup = null;
+    }
   }
 
   _onMove(e) {
@@ -489,6 +677,21 @@ export class Editor2D extends EventTarget {
 
     const w = this._toWorld(px, py);
 
+    if (this._mode === 'marquee') {
+      const mq = this._marquee;
+      mq.wx1 = w.x; mq.wy1 = w.y;
+      if (Math.abs(mq.wx1 - mq.wx0) > 2 / this.viewScale || Math.abs(mq.wy1 - mq.wy0) > 2 / this.viewScale) mq.moved = true;
+      // Live preview: base selection ∪ LEDs inside the rectangle. Update the
+      // selection set silently and only re-draw the canvas — the full UI
+      // rebuild (LED list / props) is deferred to pointerup to stay smooth.
+      const inside = this._ledsInRect(mq.wx0, mq.wy0, mq.wx1, mq.wy1);
+      this.ledManager.selection.clear();
+      if (mq.additive) for (const id of mq.base) this.ledManager.selection.add(id);
+      for (const led of inside) this.ledManager.selection.add(led.id);
+      this.render();
+      return;
+    }
+
     if (this._mode === 'mapled-drag' || this._mode.startsWith('mapled-resize-')) {
       this._applyMapledTransform(w);
       this.render();
@@ -503,8 +706,20 @@ export class Editor2D extends EventTarget {
     if (this._mode === 'drag') {
       const dx = w.x - this._dragOrigin.worldDown.x;
       const dy = w.y - this._dragOrigin.worldDown.y;
-      m.x = this._snap(this._dragOrigin.x + dx);
-      m.y = this._snap(this._dragOrigin.y + dy);
+      // Object snapping: align the primary LED's edges/corners to nearby LEDs,
+      // then apply the same delta to the rest of the selection so the group
+      // moves together and stays relatively aligned.
+      let nx = this._dragOrigin.x + dx;
+      let ny = this._dragOrigin.y + dy;
+      const snap = this._computeObjectSnap(led, nx, ny);
+      nx += snap.dx; ny += snap.dy;
+      const adx = nx - this._dragOrigin.x;
+      const ady = ny - this._dragOrigin.y;
+      if (this._dragGroup && this._dragGroup.length > 1) {
+        for (const g of this._dragGroup) { g.led.map2d.x = g.x0 + adx; g.led.map2d.y = g.y0 + ady; }
+      } else {
+        m.x = nx; m.y = ny;
+      }
     } else if (this._mode === 'rotate') {
       const cx = this._dragOrigin.x + this._dragOrigin.w / 2;
       const cy = this._dragOrigin.y + this._dragOrigin.h / 2;
@@ -615,8 +830,16 @@ export class Editor2D extends EventTarget {
 
   _onUp(e) {
     try { this.canvas.releasePointerCapture(e.pointerId); } catch {}
+    // Finish a marquee: a click without drag clears the selection (unless additive).
+    if (this._mode === 'marquee') {
+      const mq = this._marquee;
+      if (mq && !mq.moved && !mq.additive) this.ledManager.clearSelection();
+      else this.ledManager._emit('selection'); // commit the marquee selection to the UI
+      this._marquee = null;
+    }
     this._mode = null;
     this._dragLed = null;
+    this._dragGroup = null;
     this._dragOrigin = null;
     this._dragStart = null;
     this.container.classList.remove('panning');
@@ -645,12 +868,18 @@ export class Editor2D extends EventTarget {
 
     if (e.key.toLowerCase() === 'r') {
       this.dispatchEvent(new CustomEvent('transaction-start', { detail: { kind: 'rotate-90' } }));
-      for (const id of this.ledManager.selection) {
-        const led = this.ledManager.get(id);
-        if (!led || led.locked) continue;
-        led.map2d.rotation = (led.map2d.rotation || 0) + Math.PI / 2;
+      // Same target rule as flip: rotate the mapled image/video when the Edit-
+      // texture-map tool is active or nothing is selected, else rotate LEDs.
+      if (this.flipTarget() === 'mapled') {
+        this.rotateMapled(Math.PI / 2);
+      } else {
+        for (const id of this.ledManager.selection) {
+          const led = this.ledManager.get(id);
+          if (!led || led.locked) continue;
+          led.map2d.rotation = (led.map2d.rotation || 0) + Math.PI / 2;
+        }
+        this.ledManager._emit('change');
       }
-      this.ledManager._emit('change');
     } else if (e.key === 'Delete' || e.key === 'Backspace') {
       const ids = [...this.ledManager.selection].filter(id => {
         const led = this.ledManager.get(id);
@@ -690,8 +919,11 @@ export class Editor2D extends EventTarget {
         this._rafHandle = 0;
         return;
       }
+      // Only the 2D canvas needs a per-frame redraw here. The 3D overlay uses a
+      // VideoTexture that updates itself on the 3D render loop, so we must NOT
+      // fire mapled-changed every frame (that would rebuild the overlay mask +
+      // placement on every tick).
       this.render();
-      this._emitMapledChanged();
       this._rafHandle = requestAnimationFrame(tick);
     };
     this._rafHandle = requestAnimationFrame(tick);
@@ -739,21 +971,39 @@ export class Editor2D extends EventTarget {
     ctx.restore();
   }
 
+  // Draw the mapled image at its placement, honouring per-group flip flags.
+  _drawMapledImage(cur, sz) {
+    const ctx = this.ctx;
+    const w = sz.w * cur.scale, h = sz.h * cur.scale;
+    ctx.save();
+    // Rotate around the image centre, then apply flip, then draw.
+    if (cur.rotation) {
+      ctx.translate(cur.x + w / 2, cur.y + h / 2);
+      ctx.rotate(cur.rotation);
+      ctx.translate(-w / 2, -h / 2);
+    } else {
+      ctx.translate(cur.x, cur.y);
+    }
+    ctx.translate(cur.flipH ? w : 0, cur.flipV ? h : 0);
+    ctx.scale(cur.flipH ? -1 : 1, cur.flipV ? -1 : 1);
+    try { ctx.drawImage(cur.image, 0, 0, w, h); } catch {}
+    ctx.restore();
+  }
+
   _renderSetupMode() {
     const ctx = this.ctx;
     const cur = this._currentMapled();
     if (cur && cur.image) {
       const sz = this._mapledNaturalSize(cur.image);
       ctx.globalAlpha = cur.opacity;
-      try {
-        ctx.drawImage(cur.image, cur.x, cur.y, sz.w * cur.scale, sz.h * cur.scale);
-      } catch {}
+      this._drawMapledImage(cur, sz);
       ctx.globalAlpha = 1;
       ctx.strokeStyle = 'rgba(129,172,255,0.4)';
       ctx.lineWidth = 1 / this.viewScale;
       ctx.strokeRect(cur.x, cur.y, sz.w * cur.scale, sz.h * cur.scale);
     }
-    for (const led of this.ledManager.list()) this._drawLed(led, {});
+    for (const led of this._visibleLeds()) this._drawLed(led, {});
+    this._drawMarquee();
   }
 
   _renderPreviewMode(W, H) {
@@ -761,9 +1011,7 @@ export class Editor2D extends EventTarget {
     const cur = this._currentMapled();
     if (cur && cur.image) {
       const sz = this._mapledNaturalSize(cur.image);
-      try {
-        ctx.drawImage(cur.image, cur.x, cur.y, sz.w * cur.scale, sz.h * cur.scale);
-      } catch {}
+      this._drawMapledImage(cur, sz);
     }
 
     if (this._maskOutside) {
@@ -772,7 +1020,7 @@ export class Editor2D extends EventTarget {
       const y0 = -this.viewTy / this.viewScale;
       const wW = W / this.viewScale, wH = H / this.viewScale;
       path.rect(x0, y0, wW, wH);
-      for (const led of this.ledManager.list()) {
+      for (const led of this._visibleLeds()) {
         const cs = this._ledCorners(led);
         path.moveTo(cs[0].x, cs[0].y);
         path.lineTo(cs[1].x, cs[1].y);
@@ -784,7 +1032,24 @@ export class Editor2D extends EventTarget {
       ctx.fill(path, 'evenodd');
     }
 
-    for (const led of this.ledManager.list()) this._drawLed(led, { borderOnly: true });
+    for (const led of this._visibleLeds()) this._drawLed(led, { borderOnly: true });
+  }
+
+  // Dashed rubber-band rectangle for marquee selection.
+  _drawMarquee() {
+    const mq = this._marquee;
+    if (!mq || !mq.moved) return;
+    const ctx = this.ctx;
+    const x = Math.min(mq.wx0, mq.wx1), y = Math.min(mq.wy0, mq.wy1);
+    const w = Math.abs(mq.wx1 - mq.wx0), h = Math.abs(mq.wy1 - mq.wy0);
+    ctx.save();
+    ctx.fillStyle = 'rgba(129,172,255,0.12)';
+    ctx.strokeStyle = 'rgba(129,172,255,0.9)';
+    ctx.lineWidth = 1 / this.viewScale;
+    ctx.setLineDash([5 / this.viewScale, 3 / this.viewScale]);
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeRect(x, y, w, h);
+    ctx.restore();
   }
 
   _drawMapledHandles() {

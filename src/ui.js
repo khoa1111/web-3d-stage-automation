@@ -17,6 +17,9 @@ export class UI {
     /** Group names whose children are collapsed in the LED list. */
     this._collapsedGroups = new Set();
 
+    /** When true, the next object-tree render scrolls the active row into view. */
+    this._scrollPending = false;
+
     ledManager.on('change', () => {
       this.renderObjectTree();
       this.renderLedList();
@@ -24,10 +27,17 @@ export class UI {
       this.renderStats();
     });
     ledManager.on('selection', () => {
+      this._scrollPending = true;
       this.renderObjectTree();
       this.renderLedList();
       this.renderProps();
     });
+
+    // Reflect the 3D-view highlight set in the object tree (and scroll to it).
+    viewer3d.addEventListener?.('highlight-changed', () => { this._scrollPending = true; this.renderObjectTree(); });
+
+    // Keep the per-group mapled buttons (loaded state + scene badge) current.
+    editor2d.addEventListener?.('mapled-changed', () => this.renderLedList());
 
     // Re-render dynamic content on language change.
     i18n.addEventListener('change', () => {
@@ -89,11 +99,20 @@ export class UI {
         if (this.ledManager.has(node.uuid)) ledStatus = 'full';
       }
 
+      const highlighted = !isGroup && this.viewer?.isHighlighted?.(node);
+      // Row is "selected" if it maps to a selected LED (group → any child selected).
+      let selectedRow = false;
+      if (isGroup) selectedRow = _collectGroupLeds(node, this.ledManager).some((l) => this.ledManager.isSelected(l.id));
+      else { const l = this.ledManager.findByMesh(node.uuid); selectedRow = !!l && this.ledManager.isSelected(l.id); }
+
       const li = document.createElement('li');
       li.className = 'tree-item'
         + (ledStatus === 'full' ? ' is-led' : '')
         + (ledStatus === 'partial' ? ' is-partial' : '')
-        + (isGroup ? ' is-group' : '');
+        + (isGroup ? ' is-group' : '')
+        + (selectedRow ? ' selected' : '')
+        + (highlighted ? ' is-highlight' : '')
+        + (node.visible === false ? ' is-objhidden' : '');
       li.style.paddingLeft = `${8 + depth * 16}px`;
 
       const iconHtml = ledStatus === 'full'
@@ -105,35 +124,44 @@ export class UI {
       const toggleLabel = ledStatus === 'full' ? '★ LED'
         : ledStatus === 'partial' ? '◑ LED' : '+ LED';
 
+      const visible = node.visible !== false;
       li.innerHTML = `
         ${iconHtml}
         <span class="obj-name" title="${escHtml(name)}">${escHtml(name)}</span>
+        <button class="obj-vis ${visible ? '' : 'is-hidden'}" title="${escAttr(t(visible ? 'obj.hide.title' : 'obj.show.title'))}">${_eyeIcon(visible)}</button>
         <button class="toggle-led" title="${ledStatus === 'full' ? t('led.remove.title') : 'Mark as LED'}">${toggleLabel}</button>
       `;
 
       li.addEventListener('click', (e) => {
-        if (e.target.classList.contains('toggle-led')) return;
+        if (e.target.closest('.toggle-led') || e.target.closest('.obj-vis')) return;
+        const additive = e.ctrlKey || e.metaKey || e.shiftKey;
         if (isGroup) {
           const groupLeds = _collectGroupLeds(node, this.ledManager);
           if (groupLeds.length) {
-            if (!e.ctrlKey && !e.metaKey) this.ledManager.selection.clear();
+            if (!additive) this.ledManager.selection.clear();
             groupLeds.forEach((l) => this.ledManager.selection.add(l.id));
             this.ledManager._emit('selection');
           } else {
-            this.ledManager.addGroup(node);
+            // No LEDs here yet → highlight the whole subtree (convert with +LEDs).
+            this.viewer.highlightNode?.(node, additive);
           }
           this.viewer.fitToObject(node, 2.0);
         } else {
           const led = this.ledManager.findByMesh(node.uuid);
           if (led) {
-            if (e.ctrlKey || e.metaKey) this.ledManager.toggleSelection(led.id);
+            if (additive) this.ledManager.toggleSelection(led.id);
             else this.ledManager.select(led.id, false);
             this.viewer.focusOnLed(led);
           } else {
-            const newLed = this.ledManager.add(node);
-            if (newLed) this.ledManager.select(newLed.id, false);
+            // Not an LED → highlight only (use +LEDs to mark as LED).
+            this.viewer.toggleHighlight?.(node, additive);
           }
         }
+      });
+
+      li.querySelector('.obj-vis').addEventListener('click', (e) => {
+        e.stopPropagation();
+        this._toggleNodeVisible(node);
       });
 
       li.querySelector('.toggle-led').addEventListener('click', (e) => {
@@ -144,6 +172,29 @@ export class UI {
 
       list.appendChild(li);
     });
+
+    // Jump the tree to the newly selected / highlighted row.
+    if (this._scrollPending) {
+      this._scrollPending = false;
+      const target = list.querySelector('.tree-item.selected') || list.querySelector('.tree-item.is-highlight');
+      target?.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  // Show/hide an object in both the 3D view (node.visible) and the 2D editor
+  // (led.hidden for any LEDs in the subtree).
+  _toggleNodeVisible(node) {
+    const next = node.visible === false; // becoming visible
+    this.viewer?.setObjectVisible?.(node, next);
+    let touched = false;
+    node.traverse((o) => {
+      if (o.isMesh) {
+        const led = this.ledManager.findByMesh(o.uuid);
+        if (led) { led.hidden = !next; touched = true; }
+      }
+    });
+    if (touched) this.ledManager._emit('change');
+    this.renderObjectTree();
   }
 
   // ============ LED list ============
@@ -188,17 +239,27 @@ export class UI {
 
       const header = document.createElement('li');
       header.className = 'led-group-header' + (collapsed ? ' collapsed' : '');
-      // Right-side toggles (lock / overlay / ungroup). Hidden for the "Ungrouped" pseudo-group.
+      // Mapled import is available for every bucket (including "Ungrouped") so
+      // there is always a visible opener for the file picker. Lock / overlay /
+      // ungroup are real-group only. When media is loaded in the current scene
+      // the button is highlighted and shows a badge with the scene number.
+      const hasMedia = !!this.editor?.getGroupsMap?.().get(groupName)?.image;
+      const sceneNo = (window.__app?.scenes?.current ?? 0) + 1;
+      const mapledBtn = `
+        <button class="grp-btn grp-mapled ${hasMedia ? 'is-loaded' : ''}" title="${escAttr(t('group.mapled.title'))}">
+          ${_mapledIcon()}${hasMedia ? `<span class="grp-badge">${sceneNo}</span>` : ''}
+        </button>`;
       const toggles = isReal ? `
         <button class="grp-btn grp-lock ${allLocked ? 'is-locked' : ''}" title="${escAttr(t(allLocked ? 'group.unlock.title' : 'group.lock.title'))}">
           ${_lockIcon(allLocked)}
         </button>
+        ${mapledBtn}
         <button class="grp-btn grp-overlay ${overlayHidden ? 'is-hidden' : ''}" title="${escAttr(t(overlayHidden ? 'group.overlay.show.title' : 'group.overlay.hide.title'))}">
           ${_eyeIcon(!overlayHidden)}
         </button>
         <button class="grp-btn grp-ungroup" title="${escAttr(t('group.ungroup.title'))}">
           ${_ungroupIcon()}
-        </button>` : '';
+        </button>` : mapledBtn;
 
       header.innerHTML = `
         <span class="led-group-caret">▾</span>
@@ -220,6 +281,13 @@ export class UI {
         if (this._collapsedGroups.has(groupName)) this._collapsedGroups.delete(groupName);
         else this._collapsedGroups.add(groupName);
         this.renderLedList();
+      });
+
+      // Mapled import button is present on every header (incl. "Ungrouped").
+      const mapBtn = header.querySelector('.grp-mapled');
+      mapBtn?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        window.__app?.importMapledForGroup?.(groupName);
       });
 
       if (isReal) {
@@ -513,6 +581,11 @@ function _eyeIcon(visible) {
     return `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>`;
   }
   return `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.9 10.9 0 0 1 12 19c-6.5 0-10-7-10-7a17.6 17.6 0 0 1 3.36-4.42"/><path d="M9.9 4.24A11 11 0 0 1 12 4c6.5 0 10 7 10 7a17.6 17.6 0 0 1-3.17 4.18"/><path d="M14.12 14.12A3 3 0 1 1 9.88 9.88"/><line x1="2" y1="2" x2="22" y2="22"/></svg>`;
+}
+
+function _mapledIcon() {
+  // Lucide image-style icon for "import mapled / image / video".
+  return `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>`;
 }
 
 function _ungroupIcon() {

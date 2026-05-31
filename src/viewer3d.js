@@ -33,6 +33,10 @@ export class Viewer3D extends EventTarget {
     this.controls.minDistance = 1;
     this.controls.maxDistance = 500;
     this.controls.target.set(0, 0, 0);
+    // Middle mouse pans; left orbits; right is handled by us as "look around"
+    // (rotate the view in place without moving the camera).
+    this.controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: null };
+    this._look = null; // active right-drag look-around state
 
     this._setupLights();
     this._setupHelpers();
@@ -49,6 +53,12 @@ export class Viewer3D extends EventTarget {
     this._allMeshes = [];
 
     this._wireframe = false;
+    this._backface = true; // true = cull backfaces (FrontSide), default for imported single-sided geometry
+
+    // Highlight set: objects the user has clicked/marked in the 3D view as a
+    // *selection* (not yet LEDs). The "+LEDs" button converts these to LEDs.
+    this._highlight = new Set();        // THREE.Mesh
+    this._highlightOrig = new Map();    // mesh -> [emissive hex per material]
 
     this._bind();
     this._loop = this._loop.bind(this);
@@ -156,10 +166,21 @@ export class Viewer3D extends EventTarget {
 
   _bind() {
     const dom = this.renderer.domElement;
+    dom.addEventListener('contextmenu', (e) => e.preventDefault());
     dom.addEventListener('pointerdown', (e) => {
       this._dragStart = { x: e.clientX, y: e.clientY };
+      // Right mouse → look-around (rotate the view in place).
+      if (e.button === 2) {
+        this._look = { x: e.clientX, y: e.clientY };
+        try { dom.setPointerCapture(e.pointerId); } catch {}
+        e.preventDefault();
+      }
     });
     dom.addEventListener('pointerup', (e) => {
+      if (e.button === 2 && this._look) {
+        this._look = null;
+        try { dom.releasePointerCapture(e.pointerId); } catch {}
+      }
       if (!this._dragStart) return;
       const dx = e.clientX - this._dragStart.x;
       const dy = e.clientY - this._dragStart.y;
@@ -169,11 +190,52 @@ export class Viewer3D extends EventTarget {
         this._handleClick(e);
       }
     });
-    dom.addEventListener('pointermove', (e) => this._handleHover(e));
+    dom.addEventListener('pointermove', (e) => {
+      if (this._look) { this._lookAround(e); return; }
+      this._handleHover(e);
+    });
     dom.addEventListener('pointerleave', () => this._clearHover());
 
     window.addEventListener('resize', () => this.resize());
   }
+
+  // Rotate the camera's view direction in place (target moves around the fixed
+  // camera position), like a first-person "look around".
+  _lookAround(e) {
+    const SENS = 0.004; // ~20% slower than before
+    const dx = e.clientX - this._look.x;
+    const dy = e.clientY - this._look.y;
+    this._look.x = e.clientX;
+    this._look.y = e.clientY;
+
+    const up = new THREE.Vector3(0, 1, 0);
+    // View vector from camera to current target.
+    const v = this.controls.target.clone().sub(this.camera.position);
+    const len = v.length() || 1;
+    v.normalize();
+
+    // Yaw around world up.
+    v.applyAxisAngle(up, -dx * SENS);
+    // Pitch around the camera's right axis, clamped to avoid flipping over the poles.
+    const right = new THREE.Vector3().crossVectors(v, up).normalize();
+    let pitch = -dy * SENS;
+    const angleToUp = v.angleTo(up);
+    const minA = 0.1, maxA = Math.PI - 0.1;
+    pitch = Math.max(minA - angleToUp, Math.min(maxA - angleToUp, pitch));
+    v.applyAxisAngle(right, pitch);
+
+    this.controls.target.copy(this.camera.position).add(v.multiplyScalar(len));
+    this.controls.update();
+    this.requestRender();
+  }
+
+  // Field of view (perspective). Degrees.
+  setFov(deg) {
+    this.camera.fov = Math.max(10, Math.min(120, +deg || 45));
+    this.camera.updateProjectionMatrix();
+    this.requestRender();
+  }
+  getFov() { return this.camera.fov; }
 
   resize() {
     const w = this.container.clientWidth;
@@ -209,6 +271,10 @@ export class Viewer3D extends EventTarget {
         this._allMeshes.push(o);
       }
     });
+
+    // Re-apply current wireframe / backface state to the freshly loaded meshes.
+    if (this._wireframe) this.setWireframe(true);
+    this._applyBackface();
 
     this.fitToObject(root);
     this.requestRender();
@@ -266,6 +332,74 @@ export class Viewer3D extends EventTarget {
     this.requestRender();
   }
 
+  // Backface culling: on → THREE.FrontSide (cull back faces); off → THREE.DoubleSide.
+  // Only affects imported model meshes (not the mapled overlay, which manages its own side).
+  setBackfaceCulling(on) {
+    this._backface = on;
+    this._applyBackface();
+    this.requestRender();
+  }
+  _applyBackface() {
+    const side = this._backface ? THREE.FrontSide : THREE.DoubleSide;
+    for (const m of this._allMeshes) {
+      const mats = Array.isArray(m.material) ? m.material : [m.material];
+      mats.forEach((mt) => { if (mt && mt.side !== side) { mt.side = side; mt.needsUpdate = true; } });
+    }
+  }
+
+  // ============ Highlight (pre-LED selection) ============
+  isHighlighted(mesh) { return this._highlight.has(mesh); }
+  getHighlightedMeshes() { return [...this._highlight]; }
+  hasHighlight() { return this._highlight.size > 0; }
+
+  _applyHighlightTint(mesh, on) {
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    if (on) {
+      if (!this._highlightOrig.has(mesh)) {
+        this._highlightOrig.set(mesh, mats.map((m) => (m && 'emissive' in m) ? m.emissive.getHex() : null));
+      }
+      mats.forEach((m) => { if (m && 'emissive' in m) m.emissive.setHex(0xff6a1f); });
+    } else {
+      const orig = this._highlightOrig.get(mesh);
+      mats.forEach((m, i) => { if (m && 'emissive' in m && orig?.[i] != null) m.emissive.setHex(orig[i]); });
+      this._highlightOrig.delete(mesh);
+    }
+  }
+
+  toggleHighlight(mesh, additive = false) {
+    if (!mesh) return;
+    if (!additive) {
+      // Clear everything except (possibly) the one we're toggling.
+      for (const m of [...this._highlight]) if (m !== mesh) { this._applyHighlightTint(m, false); this._highlight.delete(m); }
+    }
+    if (this._highlight.has(mesh)) { this._applyHighlightTint(mesh, false); this._highlight.delete(mesh); }
+    else { this._applyHighlightTint(mesh, true); this._highlight.add(mesh); }
+    this.dispatchEvent(new CustomEvent('highlight-changed'));
+    this.requestRender();
+  }
+
+  // Highlight every mesh under a node (used by the object tree).
+  highlightNode(node, additive = false) {
+    if (!additive) this.clearHighlight(true);
+    node.traverse((o) => { if (o.isMesh) { if (!this._highlight.has(o)) { this._applyHighlightTint(o, true); this._highlight.add(o); } } });
+    this.dispatchEvent(new CustomEvent('highlight-changed'));
+    this.requestRender();
+  }
+
+  clearHighlight(silent = false) {
+    if (!this._highlight.size) return;
+    for (const m of [...this._highlight]) this._applyHighlightTint(m, false);
+    this._highlight.clear();
+    if (!silent) this.dispatchEvent(new CustomEvent('highlight-changed'));
+    this.requestRender();
+  }
+
+  // ============ Visibility ============
+  setObjectVisible(node, visible) {
+    node.visible = !!visible;
+    this.requestRender();
+  }
+
   // ============ Picking ============
   _pointerToNDC(e) {
     const rect = this.renderer.domElement.getBoundingClientRect();
@@ -283,35 +417,53 @@ export class Viewer3D extends EventTarget {
 
   _handleClick(e) {
     const mesh = this._pickMesh(e);
+    const additive = e.shiftKey || e.ctrlKey || e.metaKey;
     if (!mesh) {
-      if (!e.shiftKey) this.ledManager.clearSelection();
+      // Empty space: clear both the highlight set and the LED selection.
+      if (!additive) { this.clearHighlight(); this.ledManager.clearSelection(); }
       return;
     }
-    const additive = e.shiftKey;
-    const ledGroup = this._findLedGroup(mesh);
 
-    if (e.ctrlKey || e.metaKey) {
-      // Ctrl+click toggles the whole group (or single mesh).
-      if (ledGroup) this.ledManager.toggleGroup(ledGroup);
-      else this.ledManager.toggleByMesh(mesh);
-    } else if (ledGroup) {
-      // Regular click on a mesh inside a LED-named group → add & select whole group.
-      this.ledManager.addGroup(ledGroup);
-      if (!additive) this.ledManager.selection.clear();
-      ledGroup.traverse((o) => {
-        if (o.isMesh) {
-          const led = this.ledManager.findByMesh(o.uuid);
-          if (led) this.ledManager.selection.add(led.id);
-        }
-      });
-      this.ledManager._emit('selection');
-    } else {
-      const led = this.ledManager.findByMesh(mesh.uuid) || this.ledManager.add(mesh);
-      if (led) {
-        if (additive) this.ledManager.toggleSelection(led.id);
-        else this.ledManager.select(led.id, false);
-      }
+    const led = this.ledManager.findByMesh(mesh.uuid);
+    if (led) {
+      // Already an LED → select it (highlighting an LED would be redundant).
+      if (additive) this.ledManager.toggleSelection(led.id);
+      else this.ledManager.select(led.id, false);
+      return;
     }
+
+    // Not an LED yet → highlight only. The "+LEDs" button converts the current
+    // highlight set into LEDs. This avoids accidentally marking objects as LEDs.
+    this.toggleHighlight(mesh, additive);
+  }
+
+  // Convert the current highlight set into LEDs (batched + selected).
+  addHighlightedAsLeds() {
+    const meshes = [...this._highlight];
+    if (!meshes.length) return [];
+    // Remove the highlight tint FIRST so add() captures each mesh's true
+    // original material/emissive (otherwise LEDs would inherit the orange tint).
+    for (const m of meshes) this._applyHighlightTint(m, false);
+    this._highlight.clear();
+
+    const added = [];
+    this.ledManager._inBatchAdd = true;
+    this.ledManager.beginBatch();
+    try {
+      this.ledManager.selection.clear();
+      for (const mesh of meshes) {
+        const r = this.ledManager.findByMesh(mesh.uuid) || this.ledManager.add(mesh);
+        if (r) { added.push(r); this.ledManager.selection.add(r.id); }
+      }
+    } finally {
+      this.ledManager.endBatch();
+      this.ledManager._inBatchAdd = false;
+    }
+    this.ledManager._emit('change');
+    this.ledManager._emit('selection');
+    this.dispatchEvent(new CustomEvent('highlight-changed'));
+    this.requestRender();
+    return added;
   }
 
   // Walk up the ancestor chain from mesh to find the innermost Group whose

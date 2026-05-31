@@ -7,6 +7,7 @@ import { Editor2D, GROUP_ALL } from './editor2d.js';
 import { UI } from './ui.js';
 import { UndoStack } from './undoStack.js';
 import { SectionsManager } from './sectionsManager.js';
+import { SceneManager } from './scenes.js';
 import { loadModelFromFile } from './fileLoader.js';
 import { $, looksLikeLed, readFileAsDataURL, setStatus, toast } from './utils.js';
 import { i18n, t } from './i18n.js';
@@ -132,6 +133,17 @@ $('#file-mapled').addEventListener('change', async (e) => {
   await loadMapledFile(file);
 });
 
+// Open a file picker scoped to a specific LED group: switch to that group so
+// the loaded image/video is assigned to it, then trigger the hidden input.
+function importMapledForGroup(groupName) {
+  editor.setActiveGroup(groupName);
+  const dd = $('#group-active');
+  if (dd) dd.value = groupName;
+  const input = $('#file-mapled');
+  input.value = '';
+  input.click();
+}
+
 async function loadMapledFile(file) {
   if (file.type.startsWith('video/') || /\.(mp4|webm|mov|m4v|ogv)$/i.test(file.name)) {
     const url = URL.createObjectURL(file);
@@ -147,7 +159,9 @@ async function loadMapledFile(file) {
       video.addEventListener('error', () => rej(new Error('Could not read video')), { once: true });
     });
     editor.setMapledImage(video, file);
+    editor.autoFitMapled();
     videoSync.refresh();
+    videoSync.play();
     setMode('2d');
     toast(t('toast.videoLoaded', { w: video.videoWidth, h: video.videoHeight, time: formatTime(video.duration) }), 'success');
   } else if (file.type.startsWith('image/')) {
@@ -160,6 +174,7 @@ async function loadMapledFile(file) {
         img.src = url;
       });
       editor.setMapledImage(img, file);
+      editor.autoFitMapled();
       videoSync.refresh();
       setMode('2d');
       toast(t('toast.imageLoaded', { w: img.naturalWidth, h: img.naturalHeight }), 'success');
@@ -299,14 +314,22 @@ class VideoSync {
     this._dom.seek.value = D > 0 ? String(Math.round((t / D) * 1000)) : '0';
   }
 
-  // Auto-pause shorter videos as the longest plays past their length.
+  // Auto-pause shorter videos as the longest plays past their length, and loop
+  // the whole timeline back to 0 once the longest video reaches its end.
   _tick() {
     if (!this.isPlaying()) { this._raf = 0; return; }
+    const D = this.duration();
     const t = this.currentTime();
-    for (const v of this.videos) {
-      if (t >= v.duration - 0.05 && !v.paused) {
-        try { v.pause(); } catch {}
-        v.currentTime = Math.max(0, v.duration - 0.01);
+    if (D > 0 && t >= D - 0.05) {
+      // Loop: rewind everything and keep playing.
+      this.seek(0);
+      for (const v of this.videos) v.play().catch(() => {});
+    } else {
+      for (const v of this.videos) {
+        if (t >= v.duration - 0.05 && !v.paused) {
+          try { v.pause(); } catch {}
+          v.currentTime = Math.max(0, v.duration - 0.01);
+        }
       }
     }
     this._renderControls();
@@ -329,6 +352,15 @@ class VideoSync {
 }
 
 const videoSync = new VideoSync();
+
+// Scene system: each scene stores the per-group media map. Switching scenes
+// swaps the editor's media, so refresh the video sync and the 3D overlay.
+const scenes = new SceneManager(editor, {
+  onApply: () => {
+    videoSync.refresh();
+    editor.dispatchEvent(new CustomEvent('mapled-changed', { detail: { group: editor.activeGroup } }));
+  },
+});
 
 function formatTime(sec) {
   if (!isFinite(sec)) return '00:00';
@@ -400,6 +432,19 @@ $('#btn-clear-led').addEventListener('click', () => {
   ledManager._inBatchAdd = false;
 });
 
+// +LEDs: convert the objects currently highlighted in the 3D view into LEDs.
+const addLedsBtn = $('#btn-add-leds');
+addLedsBtn.addEventListener('click', () => {
+  if (!viewer.hasHighlight()) { toast(t('toast.noHighlight'), 'warn'); return; }
+  undo.pushSnapshot('add-led');
+  const added = viewer.addHighlightedAsLeds();
+  if (added.length) toast(t('toast.ledsAdded', { n: added.length }), 'success');
+});
+// Enable the button only while something is highlighted.
+viewer.addEventListener('highlight-changed', () => {
+  addLedsBtn.disabled = !viewer.hasHighlight();
+});
+
 // ============ 3D camera presets ============
 $('#cam-front').addEventListener('click', () => viewer.setCameraPreset('front'));
 $('#cam-top').addEventListener('click', () => viewer.setCameraPreset('top'));
@@ -420,6 +465,25 @@ wireBtn.addEventListener('click', () => {
   wireBtn.classList.toggle('active', on);
   viewer.setWireframe(on);
 });
+// Backface culling toggle. Active = cull backfaces (FrontSide); off = render
+// both sides (DoubleSide) so the inside of single-sided imported geometry shows.
+const backfaceBtn = $('#toggle-backface');
+backfaceBtn.addEventListener('click', () => {
+  const on = !backfaceBtn.classList.contains('active');
+  backfaceBtn.classList.toggle('active', on);
+  viewer.setBackfaceCulling(on);
+});
+// Field of view control.
+const fovInput = $('#cam-fov');
+const fovVal = $('#cam-fov-val');
+fovInput.value = String(Math.round(viewer.getFov()));
+fovVal.textContent = `${Math.round(viewer.getFov())}°`;
+fovInput.addEventListener('input', (e) => {
+  const v = parseFloat(e.target.value);
+  viewer.setFov(v);
+  fovVal.textContent = `${Math.round(v)}°`;
+});
+
 const overlay3dBtn = $('#toggle-overlay-3d');
 overlay3dBtn.addEventListener('click', () => {
   const on = !overlay3dBtn.classList.contains('active');
@@ -466,7 +530,6 @@ ledManager.toggleGroup = function (group) {
 
 // ============ 2D toolbar ============
 $('#scale-select').addEventListener('change', (e) => editor.setViewScale(parseFloat(e.target.value)));
-$('#grid-size').addEventListener('input', (e) => editor.setGridSize(e.target.value));
 const snapBtn = $('#toggle-snap');
 snapBtn.addEventListener('click', () => {
   const on = !snapBtn.classList.contains('active');
@@ -474,30 +537,52 @@ snapBtn.addEventListener('click', () => {
   editor.setSnap(on);
 });
 
-// Pixel-pitch — debounced undo snapshot.
-let _pitchTimer = null;
-$('#pixel-pitch').addEventListener('input', (e) => {
-  const v = parseFloat(e.target.value);
-  if (!isNaN(v) && v > 0) {
-    clearTimeout(_pitchTimer);
-    _pitchTimer = setTimeout(() => undo.pushSnapshot('pixel-pitch'), 0);
-    ledManager.setPixelPitch(v);
+// Flip horizontal / vertical. Acts on the selected LEDs, or the mapled image
+// when the Move tool is active / nothing is selected.
+function doFlip(axis) {
+  if (editor.flipTarget() === 'leds') {
+    undo.pushSnapshot('flip-leds');
+    if (!editor.flipSelectedLeds(axis)) toast(t('toast.noSelection'), 'warn');
+  } else if (!editor.flipMapled(axis)) {
+    toast(t('toast.noMapled'), 'warn');
   }
-});
+}
+$('#flip-h').addEventListener('click', () => doFlip('h'));
+$('#flip-v').addEventListener('click', () => doFlip('v'));
 
 $('#mapled-opacity').addEventListener('input', (e) => editor.setMapledOpacity(+e.target.value / 100));
 $('#auto-arrange').addEventListener('click', () => {
   if (!ledManager.list().length) { toast(t('toast.noLeds'), 'warn'); return; }
   undo.pushSnapshot('auto-arrange');
-  ledManager.autoArrangeFromWorld(120, 60, 60);
+  const shape = $('#shape-mode')?.value || 'auto';
+  const report = ledManager.autoAlignShapes(120, shape);
   // After re-positioning every LED, the previously fitted mapled is almost
   // certainly off the new layout — re-fit so the "Mask" preview and the 3D
   // overlay still cover every panel. autoFitMapled() is a no-op when the
   // active group has no mapled image.
   editor.autoFitMapled();
   editor.resetView();
-  toast(t('toast.aligned'), 'success');
+  reportAlign(report);
 });
+
+// Summarise the auto-align result: detected shapes, any cut edges, and whether
+// the validation checks (count / no-overlap) passed.
+function reportAlign(report) {
+  if (!report || !report.groups.length) { toast(t('toast.aligned'), 'success'); return; }
+  const shapes = [...new Set(report.groups.map((g) => g.shape))].join(', ');
+  const cuts = report.cuts.length;
+  const domeOverlap = report.groups.some((g) => g.shape === 'dome' && !g.checks.noOverlap);
+  let msg = t('toast.alignedShapes', { shapes });
+  if (cuts) msg += ' · ' + t('toast.alignCuts', { n: cuts });
+  if (report.ok && !domeOverlap) {
+    toast(msg, 'success');
+  } else if (domeOverlap) {
+    toast(msg + ' · ' + t('toast.alignDomeWarn'), 'warn');
+  } else {
+    toast(msg + ' · ' + t('toast.alignWarn'), 'warn');
+  }
+  console.info('[auto-align]', report);
+}
 $('#mapled-fit').addEventListener('click', () => {
   if (!editor.autoFitMapled()) {
     toast(t('toast.noLeds'), 'warn');
@@ -506,6 +591,15 @@ $('#mapled-fit').addEventListener('click', () => {
   toast(t('toast.fitted'), 'success');
 });
 $('#reset-2d').addEventListener('click', () => editor.resetView());
+
+// Solo: show only the active group's LEDs in the 2D editor (default on).
+const soloBtn = $('#toggle-solo');
+soloBtn.classList.toggle('active', editor.getSolo());
+soloBtn.addEventListener('click', () => {
+  const on = !soloBtn.classList.contains('active');
+  soloBtn.classList.toggle('active', on);
+  editor.setSolo(on);
+});
 
 // Tool toggle.
 const toolSelectBtn = $('#tool-select'), toolPanBtn = $('#tool-pan'), toolMapledBtn = $('#tool-mapled');
@@ -532,9 +626,8 @@ maskBtn.addEventListener('click', () => {
   editor.setMaskOutside(on);
 });
 
-// Undo buttons in both views.
+// Undo button (top bar).
 $('#btn-undo').addEventListener('click', () => undo.undo());
-$('#btn-undo-2d').addEventListener('click', () => undo.undo());
 
 // ============ Groups & locking ============
 
@@ -579,12 +672,28 @@ function rebuildGroupDropdown(activate) {
 
   groupSelect.value = cur ?? '';
   if (groupSelect.selectedIndex < 0) groupSelect.value = GROUP_ALL;
+  if (typeof updateImport2dBtn === 'function') updateImport2dBtn();
 }
 groupSelect.addEventListener('change', () => {
   const value = groupSelect.value;
   editor.setActiveGroup(value === GROUP_ALL ? GROUP_ALL : value);
   videoSync.refresh();
 });
+
+// "Import Image / Video" (2D tab): only enabled/highlighted when a specific
+// group is active (not "All"), since the import targets the active group.
+const import2dBtn = $('#btn-import-2d');
+function updateImport2dBtn() {
+  const enabled = groupSelect.value !== GROUP_ALL;
+  import2dBtn.disabled = !enabled;
+  import2dBtn.classList.toggle('active', enabled);
+}
+import2dBtn.addEventListener('click', () => {
+  const v = groupSelect.value;
+  if (v === GROUP_ALL) return;
+  importMapledForGroup(v);
+});
+updateImport2dBtn();
 
 // Rename active group
 $('#btn-rename-group').addEventListener('click', () => {
@@ -625,7 +734,7 @@ ledManager.addEventListener('change', () => {
 ledManager.addEventListener('selection', () => {
   // Keep "Group selected" button enabled state in sync (UI also handles it).
 });
-editor.addEventListener('group-changed', () => videoSync.refresh());
+editor.addEventListener('group-changed', () => { videoSync.refresh(); updateImport2dBtn(); });
 editor.addEventListener('mapled-changed', () => videoSync.refresh());
 
 // ============ Save / Open project ============
@@ -721,4 +830,4 @@ sections.startAutoSave();
 sections.maybeOfferRestore();
 
 // Expose for debugging and for the UI's internal handlers (lock toggle uses it).
-window.__app = { ledManager, viewer, editor, ui, undo, sections, utils: { toast } };
+window.__app = { ledManager, viewer, editor, ui, undo, sections, scenes, importMapledForGroup, utils: { toast } };

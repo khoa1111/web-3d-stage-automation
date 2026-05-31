@@ -42,12 +42,23 @@ const FRAG = /* glsl */ `
   precision mediump float;
   uniform sampler2D uSrc;
   uniform sampler2D uMask;
+  uniform vec2 uFlip;          // 0 = normal, 1 = flipped (per axis)
+  uniform float uRot;          // mapled rotation (radians)
   varying vec2 vUv;
   void main() {
-    vec4 c = texture2D(uSrc, vUv);
+    // The mask is baked in fixed image-space (LED positions), so it is sampled
+    // at the raw UV. The image transforms beneath the LEDs, so the SOURCE is
+    // sampled at the inverse transform T^-1 = flip ∘ rotate(-uRot) about centre.
     float a = texture2D(uMask, vUv).a;
     if (a < 0.01) discard;
-    gl_FragColor = vec4(c.rgb, c.a * a);
+    vec2 p = vUv - 0.5;
+    float c = cos(-uRot), s = sin(-uRot);
+    p = vec2(c * p.x - s * p.y, s * p.x + c * p.y);
+    p += 0.5;
+    p.x = mix(p.x, 1.0 - p.x, uFlip.x);
+    p.y = mix(p.y, 1.0 - p.y, uFlip.y);
+    vec4 col = texture2D(uSrc, p);
+    gl_FragColor = vec4(col.rgb, col.a * a);
   }
 `;
 
@@ -114,12 +125,23 @@ export class MapledOverlay3D {
       const entry = this._ensureEntry(groupName);
       this._updateSourceTexture(entry, cur.image);
       this._redrawMask(entry, cur, sz, leds);
+      this._applyFlip(entry, cur);
 
       const m = entry.mesh;
       m.visible = true;
-      m.scale.set(placement.width, placement.height, 1);
-      m.position.copy(placement.position);
-      m.quaternion.copy(placement.quaternion);
+      // A single LED that isn't split into modules may be a curved / freeform
+      // object — wrap the image onto its actual surface instead of a flat plane.
+      if (leds.length === 1 && leds[0]._mesh) {
+        this._applyConformingGeometry(entry, leds[0]._mesh, placement);
+        m.position.set(0, 0, 0);
+        m.quaternion.identity();
+        m.scale.set(1, 1, 1);
+      } else {
+        this._applyPlaneGeometry(entry);
+        m.scale.set(placement.width, placement.height, 1);
+        m.position.copy(placement.position);
+        m.quaternion.copy(placement.quaternion);
+      }
 
       // Hide LED meshes covered by this overlay.
       for (const led of leds) {
@@ -157,6 +179,8 @@ export class MapledOverlay3D {
       uniforms: {
         uSrc:  { value: null },
         uMask: { value: maskTex },
+        uFlip: { value: new THREE.Vector2(0, 0) },
+        uRot:  { value: 0 },
       },
       vertexShader: VERT,
       fragmentShader: FRAG,
@@ -171,9 +195,43 @@ export class MapledOverlay3D {
     mesh.renderOrder = 1000;
     this.group.add(mesh);
 
-    entry = { mesh, material, srcTex: null, maskCanvas, maskCtx, maskTex, srcKey: null };
+    entry = { mesh, material, srcTex: null, maskCanvas, maskCtx, maskTex, srcKey: null, geomKind: 'plane' };
     this._entries.set(groupName, entry);
     return entry;
+  }
+
+  // Restore the shared flat plane geometry (multi-module groups).
+  _applyPlaneGeometry(entry) {
+    if (entry.geomKind === 'plane') return;
+    entry.mesh.geometry?.dispose?.();
+    entry.mesh.geometry = new THREE.PlaneGeometry(1, 1);
+    entry.geomKind = 'plane';
+  }
+
+  // Wrap the image onto the LED mesh's real surface: clone the geometry into
+  // world space and bake planar UVs that match how the flat plane would have
+  // mapped the image (so orientation is identical, just conformed to shape).
+  _applyConformingGeometry(entry, srcMesh, placement) {
+    srcMesh.updateWorldMatrix(true, false);
+    const geo = srcMesh.geometry.clone();
+    geo.applyMatrix4(srcMesh.matrixWorld); // → world space
+
+    const pos = geo.attributes.position;
+    const { worldU, worldV, worldN, position: planePos, width, height } = placement;
+    const uv = new Float32Array(pos.count * 2);
+    const tmp = new THREE.Vector3();
+    for (let i = 0; i < pos.count; i++) {
+      tmp.fromBufferAttribute(pos, i).sub(planePos);
+      uv[i * 2]     = tmp.dot(worldU) / width + 0.5;
+      uv[i * 2 + 1] = tmp.dot(worldV) / height + 0.5;
+    }
+    geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    // Nudge slightly toward the front so it doesn't z-fight neighbouring faces.
+    geo.translate(worldN.x * 0.002, worldN.y * 0.002, worldN.z * 0.002);
+
+    entry.mesh.geometry?.dispose?.();
+    entry.mesh.geometry = geo;
+    entry.geomKind = 'conform';
   }
 
   _updateSourceTexture(entry, src) {
@@ -250,6 +308,15 @@ export class MapledOverlay3D {
     this._hiddenMeshes.clear();
   }
 
+  // Mirror the overlay horizontally / vertically. The custom shader samples
+  // both the source and the mask at the same (flipped) UV, so the composited
+  // result stays aligned. Done via a uniform because the shader doesn't apply
+  // the per-texture transform matrix.
+  _applyFlip(entry, cur) {
+    entry.material.uniforms.uFlip.value.set(cur.flipH ? 1 : 0, cur.flipV ? 1 : 0);
+    entry.material.uniforms.uRot.value = cur.rotation || 0;
+  }
+
   // ---------- Placement (unchanged math) ----------
 
   _computeGroupPlacement(leds, cur, sz) {
@@ -323,6 +390,7 @@ export class MapledOverlay3D {
       height:    sz.h * cur.scale * wppY,
       position:  planePos,
       quaternion: planeQuat,
+      worldU, worldV, worldN,
     };
   }
 

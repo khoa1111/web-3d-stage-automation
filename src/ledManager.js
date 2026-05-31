@@ -8,6 +8,7 @@
 
 import * as THREE from 'three';
 import { uid, ledColor, hslToHex } from './utils.js';
+import { unwrapModules } from './unwrap.js';
 
 const _bbox = new THREE.Box3();
 const _size = new THREE.Vector3();
@@ -22,6 +23,8 @@ export class LedManager extends EventTarget {
     super();
     /** @type {Map<string, LedRecord>} keyed by uuid */
     this.leds = new Map();
+    /** Index meshUuid -> LedRecord for O(1) has()/findByMesh() (hot paths). */
+    this._byMesh = new Map();
     /** @type {Set<string>} */
     this.selection = new Set();
     /** @type {THREE.Object3D|null} */
@@ -62,6 +65,7 @@ export class LedManager extends EventTarget {
   clear() {
     for (const led of this.leds.values()) led.restoreOriginalMaterial?.();
     this.leds.clear();
+    this._byMesh.clear();
     this.selection.clear();
     this._next2dCursor = { x: 60, y: 60, rowHeight: 0 };
     this._emit('change');
@@ -70,14 +74,8 @@ export class LedManager extends EventTarget {
 
   list() { return [...this.leds.values()]; }
   get(id) { return this.leds.get(id); }
-  has(meshUuid) {
-    for (const led of this.leds.values()) if (led.meshUuid === meshUuid) return true;
-    return false;
-  }
-  findByMesh(uuid) {
-    for (const led of this.leds.values()) if (led.meshUuid === uuid) return led;
-    return null;
-  }
+  has(meshUuid) { return this._byMesh.has(meshUuid); }
+  findByMesh(uuid) { return this._byMesh.get(uuid) || null; }
 
   add(mesh) {
     if (!mesh || !mesh.isMesh) return null;
@@ -152,6 +150,7 @@ export class LedManager extends EventTarget {
     record._mesh = mesh;
 
     this.leds.set(id, record);
+    this._byMesh.set(mesh.uuid, record);
     this._emit('change');
     return record;
   }
@@ -161,6 +160,7 @@ export class LedManager extends EventTarget {
     if (!led) return;
     led.restoreOriginalMaterial?.();
     this.leds.delete(id);
+    if (led.meshUuid) this._byMesh.delete(led.meshUuid);
     this.selection.delete(id);
     this._emit('change');
     this._emit('selection');
@@ -450,6 +450,58 @@ export class LedManager extends EventTarget {
     this._emit('change');
   }
 
+  // Shape-aware auto-align. Lays out each LED *group* independently using the
+  // unwrap engine (flat projection / curved / cylinder / dome / freeform),
+  // stacking the group blocks down the canvas. `shapeOverride` of 'auto' lets
+  // each group detect its own shape; any other value forces that algorithm.
+  // Returns a per-group report (shape + validation checks + cut edges).
+  autoAlignShapes(scale = 120, shapeOverride = 'auto') {
+    const groups = new Map();
+    for (const led of this.leds.values()) {
+      if (!led._mesh) continue; // skip orphans (stale world.*)
+      const g = led.group || '';
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g).push(led);
+    }
+
+    const report = { groups: [], cuts: [], ok: true, total: 0 };
+    let cursorY = 60;
+    const ORIGIN_X = 60, GAP = 40;
+
+    for (const [gname, leds] of groups) {
+      const modules = leds.map((l) => ({
+        id: l.id,
+        x: l.world.cx, y: l.world.cy, z: l.world.cz,
+        w: Math.max(8, l.realW * scale / 1000),
+        h: Math.max(8, l.realH * scale / 1000),
+      }));
+      let res;
+      try { res = unwrapModules(modules, { scale, shape: shapeOverride }); }
+      catch { continue; }
+
+      let blockH = 0;
+      for (const l of leds) {
+        const p = res.positions.get(l.id);
+        if (!p) continue;
+        l.map2d.x = ORIGIN_X + p.x;
+        l.map2d.y = cursorY + p.y;
+        l.map2d.w = p.w;
+        l.map2d.h = p.h;
+        l.map2d.rotation = 0;
+        blockH = Math.max(blockH, p.y + p.h);
+      }
+      const chk = res.report.checks;
+      report.groups.push({ group: gname, shape: res.shape, checks: chk, cuts: res.cuts.length, count: leds.length });
+      for (const edge of res.cuts) report.cuts.push(edge);
+      report.total += leds.length;
+      if (!chk.countOk || !chk.noOverlap) report.ok = false;
+      cursorY += blockH + GAP;
+    }
+
+    this._emit('change');
+    return report;
+  }
+
   _allocate2dSlot(realWmm, realHmm) {
     const wPx = Math.max(60, realWmm * 100 / 1000);
     const hPx = Math.max(40, realHmm * 100 / 1000);
@@ -498,6 +550,7 @@ export class LedManager extends EventTarget {
     // Un-tint any currently-tinted meshes.
     for (const led of this.leds.values()) led.restoreOriginalMaterial?.();
     this.leds.clear();
+    this._byMesh.clear();
     this.selection.clear();
 
     // Build mesh lookup maps.
@@ -537,6 +590,7 @@ export class LedManager extends EventTarget {
           restoreOriginalMaterial: () => { if (origMat) mesh.material = origMat; },
         };
         this.leds.set(item.id, rec);
+        this._byMesh.set(item.meshUuid, rec);
       } else {
         // Orphan (no mesh in scene) — store for 2D-only rendering.
         this.leds.set(item.id, {
