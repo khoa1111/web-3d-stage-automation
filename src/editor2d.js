@@ -87,10 +87,12 @@ export class Editor2D extends EventTarget {
   // swaps whole maps in/out to change scenes.
   getGroupsMap() { return this._groups; }
   setGroupsMap(map) {
-    // Pause any video that was playing in the outgoing scene.
-    const prev = this._currentMapled();
-    if (prev?.image instanceof HTMLVideoElement && !prev.image.paused) {
-      try { prev.image.pause(); } catch {}
+    // Pause EVERY video in the outgoing scene (not just the active group's) so
+    // off-screen scenes stop decoding/uploading frames after a swap.
+    for (const [, g] of this._groups) {
+      if (g.image instanceof HTMLVideoElement && !g.image.paused) {
+        try { g.image.pause(); } catch {}
+      }
     }
     this._stopVideoLoop();
     this._groups = map instanceof Map ? map : new Map();
@@ -917,8 +919,11 @@ export class Editor2D extends EventTarget {
         this._rafHandle = 0;
         return;
       }
+      // Only the 2D canvas needs a per-frame redraw here. The 3D overlay uses a
+      // VideoTexture that updates itself on the 3D render loop, so we must NOT
+      // fire mapled-changed every frame (that would rebuild the overlay mask +
+      // placement on every tick).
       this.render();
-      this._emitMapledChanged();
       this._rafHandle = requestAnimationFrame(tick);
     };
     this._rafHandle = requestAnimationFrame(tick);
