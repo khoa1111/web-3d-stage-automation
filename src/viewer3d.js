@@ -54,6 +54,8 @@ export class Viewer3D extends EventTarget {
 
     this._wireframe = false;
     this._backface = true; // true = cull backfaces (FrontSide), default for imported single-sided geometry
+    this._darkMode = false;             // override all model materials to flat dark gray
+    this._darkOrig = new Map();         // material -> { color, map } captured before override
 
     // Highlight set: objects the user has clicked/marked in the 3D view as a
     // *selection* (not yet LEDs). The "+LEDs" button converts these to LEDs.
@@ -270,6 +272,7 @@ export class Viewer3D extends EventTarget {
 
     this.modelRoot = root;
     this.scene.add(root);
+    this._darkOrig.clear(); // old materials are gone; drop stale capture entries
 
     // Catalog all meshes for picking / highlighting; ensure shadows.
     this._allMeshes = [];
@@ -281,9 +284,10 @@ export class Viewer3D extends EventTarget {
       }
     });
 
-    // Re-apply current wireframe / backface state to the freshly loaded meshes.
+    // Re-apply current wireframe / backface / dark state to the freshly loaded meshes.
     if (this._wireframe) this.setWireframe(true);
     this._applyBackface();
+    if (this._darkMode) this._applyDarkMaterial();
 
     this.fitToObject(root);
     this.requestRender();
@@ -353,6 +357,39 @@ export class Viewer3D extends EventTarget {
     for (const m of this._allMeshes) {
       const mats = Array.isArray(m.material) ? m.material : [m.material];
       mats.forEach((mt) => { if (mt && mt.side !== side) { mt.side = side; mt.needsUpdate = true; } });
+    }
+  }
+
+  // Dark override: force every model material to a flat dark gray (drops textures
+  // and color so the model reads as plain geometry). Restores originals when off.
+  setDarkMaterial(on) {
+    this._darkMode = on;
+    this._applyDarkMaterial();
+    this.requestRender();
+  }
+  _applyDarkMaterial() {
+    const GRAY = 0x3a3a3a;
+    for (const m of this._allMeshes) {
+      const mats = Array.isArray(m.material) ? m.material : [m.material];
+      mats.forEach((mt) => {
+        if (!mt || !('color' in mt)) return;
+        if (this._darkMode) {
+          if (!this._darkOrig.has(mt)) {
+            this._darkOrig.set(mt, { color: mt.color.getHex(), map: mt.map || null });
+          }
+          mt.color.setHex(GRAY);
+          mt.map = null;
+          mt.needsUpdate = true;
+        } else {
+          const orig = this._darkOrig.get(mt);
+          if (orig) {
+            mt.color.setHex(orig.color);
+            mt.map = orig.map;
+            mt.needsUpdate = true;
+            this._darkOrig.delete(mt);
+          }
+        }
+      });
     }
   }
 
