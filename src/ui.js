@@ -287,7 +287,7 @@ export class UI {
       const mapBtn = header.querySelector('.grp-mapled');
       mapBtn?.addEventListener('click', (e) => {
         e.stopPropagation();
-        window.__app?.importMapledForGroup?.(groupName);
+        window.__app?.openMapledMenu?.(groupName, mapBtn);
       });
 
       if (isReal) {

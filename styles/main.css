@@ -193,6 +193,18 @@ code {
 .topbar-video #vid-seek { width: 120px; accent-color: var(--accent); }
 .topbar-video #vid-time { white-space: nowrap; color: var(--text-2); }
 .topbar-video .btn-sm { padding: 3px 9px; font-size: 12px; }
+.vid-live-badge {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 8px; border-radius: 999px;
+  font-size: 10px; font-weight: 700; letter-spacing: 0.5px;
+  color: #fff; background: #e03b3b; white-space: nowrap;
+}
+.vid-live-badge.hidden { display: none; }
+.vid-live-badge::before {
+  content: ''; width: 6px; height: 6px; border-radius: 50%;
+  background: #fff; animation: live-pulse 1.4s ease-in-out infinite;
+}
+@keyframes live-pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.3; } }
 
 
 /* ============ Buttons — Refined ============ */

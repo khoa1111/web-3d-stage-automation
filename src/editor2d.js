@@ -20,6 +20,17 @@ const ROT_HANDLE_OFFSET = 22;
 // drawn. Internally tracked as a special activeGroup value.
 export const GROUP_ALL = '__all__';
 
+// Live streams (camera / screen share) back a <video> via srcObject rather than
+// src. When such a video is dropped or replaced we must stop its MediaStream
+// tracks, otherwise the capture device (and its "in use" indicator) stays live.
+export function stopLiveStream(el) {
+  const ms = el && el.srcObject;
+  if (ms && typeof ms.getTracks === 'function') {
+    for (const tr of ms.getTracks()) { try { tr.stop(); } catch {} }
+    el.srcObject = null;
+  }
+}
+
 export class Editor2D extends EventTarget {
   constructor(canvas, ledManager) {
     super();
@@ -130,6 +141,7 @@ export class Editor2D extends EventTarget {
     if (!g) return;
     if (g.image instanceof HTMLVideoElement) {
       try { g.image.pause(); } catch {}
+      stopLiveStream(g.image);
     }
     this._groups.delete(name);
     this.dispatchEvent(new CustomEvent('mapled-changed', { detail: { group: name } }));
@@ -221,6 +233,7 @@ export class Editor2D extends EventTarget {
     this._stopVideoLoop();
     if (g.image instanceof HTMLVideoElement && g.image !== src) {
       try { g.image.pause(); } catch {}
+      stopLiveStream(g.image);
     }
     if (this._video && this._video !== src) {
       try { this._video.pause(); } catch {}
