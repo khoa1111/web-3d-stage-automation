@@ -18,7 +18,7 @@ Dự án là một trang web tĩnh, chạy hoàn toàn trên trình duyệt — 
 - **2D Mapping editor** trên canvas: drag, resize 8 hướng, xoay, snap-to-grid.
 - **Marquee selection**: kéo chuột trên vùng trống để chọn nhiều LED bằng khung chữ nhật.
 - **Mapled hỗ trợ ảnh và video**: chế độ **Preview** chiếu video lên các tấm LED, có **Mask** để tô tối khu vực ngoài LED.
-- **Nguồn Mapled trực tiếp (Live)**: ngoài file cục bộ, nút Mapled mở menu chọn nguồn: **Camera / thiết bị thu** (dùng NDI qua "virtual webcam"), **Chia sẻ màn hình**, **Luồng URL** (HLS `.m3u8` / `.mp4`), và **WebRTC / WHEP** (ví dụ MediaMTX). Luồng URL/WHEP được lưu trong dự án nên mở link chia sẻ sẽ tự kết nối lại để xem trực tiếp (xem mục 8).
+- **Nguồn Mapled trực tiếp (Live)**: ngoài file cục bộ, nút Mapled mở menu chọn nguồn: **Camera / thiết bị thu** (dùng NDI qua "virtual webcam") và **WebRTC / WHEP** (ví dụ MediaMTX). URL WHEP được lưu trong dự án nên mở link chia sẻ sẽ tự kết nối lại để xem trực tiếp (xem mục 8).
 - **Undo Ctrl+Z / Cmd+Z** (lưu 5 bước gần nhất).
 - **Lưu / Mở dự án trong trình duyệt** (localStorage), tự động lưu phiên hiện tại để mở lại sau.
 - **Lưu nâng cao** (Ctrl/Cmd+click nút Lưu): xuất bản dự án + asset lên Cloudflare để mở qua link công khai `/<slug>`, kèm trang **Admin** quản lý & thống kê lượt xem (xem mục 7).
@@ -234,9 +234,6 @@ Mỗi nhóm LED có thể nhận một **nguồn video trực tiếp** thay cho 
   tiếp; hãy dùng **NDI Tools → Virtual Input** (hoặc OBS bật *Virtual Camera* với
   nguồn NDI) để biến composition After Effects/NDI thành một "webcam ảo", rồi chọn
   thiết bị đó ở đây.
-- **Chia sẻ màn hình / cửa sổ** – `getDisplayMedia`; cách nhanh nhất là chia sẻ
-  thẳng cửa sổ After Effects.
-- **Luồng URL** – dán URL HLS `.m3u8` hoặc `.mp4`/`.webm` (HLS dùng hls.js tải động).
 - **WebRTC / WHEP (MediaMTX)** – độ trễ thấp (< 1s) cho phát trực tiếp.
 
 ### Phát qua MediaMTX (WHEP)
@@ -255,5 +252,11 @@ WebRTC/WHEP. Quy trình:
 > **CORS/mạng**: máy người xem phải truy cập được MediaMTX. Bật CORS cho endpoint
 > WHEP (`webrtcAllowOrigin` / header `Access-Control-Allow-Origin`) và để server
 > công khai (hoặc cùng mạng). Một feed live không lưu được dạng file — nếu lưu
-> "kèm asset" thì nhóm dùng camera/màn hình sẽ rỗng khi mở lại; chỉ URL/WHEP mới
-> tự kết nối lại.
+> "kèm asset" thì nhóm dùng camera sẽ rỗng khi mở lại; chỉ WHEP mới tự kết nối lại.
+
+### Chế độ xem (link chia sẻ)
+
+Khi mở một dự án đã xuất bản qua `/<slug>`, trang vào **chế độ xem chỉ-đọc**: ẩn
+toàn bộ panel/thanh công cụ chỉnh sửa, khóa thao tác chọn LED trong 3D, và chiếu
+luồng WHEP trực tiếp lên các tấm LED (chỉ xoay/zoom được). Chủ dự án muốn mở để
+chỉnh sửa thì thêm `?edit=1` vào link (ví dụ `/<slug>?edit=1`).

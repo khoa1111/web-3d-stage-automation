@@ -163,7 +163,7 @@ async function loadMapledFile(file) {
     editor.autoFitMapled();
     videoSync.refresh();
     videoSync.play();
-    setMode('2d');
+    if (!_viewerMode) setMode('2d');
     toast(t('toast.videoLoaded', { w: video.videoWidth, h: video.videoHeight, time: formatTime(video.duration) }), 'success');
   } else if (file.type.startsWith('image/')) {
     try {
@@ -177,7 +177,7 @@ async function loadMapledFile(file) {
       editor.setMapledImage(img, file);
       editor.autoFitMapled();
       videoSync.refresh();
-      setMode('2d');
+      if (!_viewerMode) setMode('2d');
       toast(t('toast.imageLoaded', { w: img.naturalWidth, h: img.naturalHeight }), 'success');
     } catch (err) {
       toast(err.message, 'error');
@@ -187,12 +187,16 @@ async function loadMapledFile(file) {
   }
 }
 
-// ============ Live stream ingest (camera / screen / URL) ============
+// ============ Live stream ingest (camera / WebRTC-WHEP) ============
 // Browsers can't read NDI directly; the practical route is an "NDI → virtual
 // webcam" tool (NDI Tools Virtual Input / OBS virtual cam) picked up here via
-// getUserMedia, or sharing the source window via getDisplayMedia. All three
-// routes funnel a live <video> into the SAME per-group mapled path the
-// local-file loader uses — the 3D overlay already renders any HTMLVideoElement.
+// getUserMedia, or a low-latency WebRTC/WHEP feed (MediaMTX). Both routes funnel
+// a live <video> into the SAME per-group mapled path the local-file loader uses —
+// the 3D overlay already renders any HTMLVideoElement.
+
+// Set while showing a shared /<slug> link read-only; suppresses edit-oriented
+// side effects like auto-switching to the 2D mapping view.
+let _viewerMode = false;
 
 // Common tail: assign a ready <video> to the active group and refresh sync.
 // streamInfo ({ url, kind }) is set for re-attachable sources (stream URL / WHEP)
@@ -206,7 +210,7 @@ function applyMapledVideo(groupName, video, live, streamInfo = null) {
   editor.autoFitMapled();
   videoSync.refresh();
   if (!live) videoSync.play();
-  setMode('2d');
+  if (!_viewerMode) setMode('2d'); // viewer stays in 3D; the 2D view is hidden
   toast(t('toast.streamLoaded', { w: video.videoWidth || '?', h: video.videoHeight || '?' }), 'success');
 }
 
@@ -232,17 +236,6 @@ async function loadMapledFromCamera(groupName) {
   } catch (err) {
     if (err?.name === 'NotAllowedError') return; // user denied / cancelled
     toast(t('toast.cameraFailed', { err: err.message || err.name }), 'error');
-  }
-}
-
-async function loadMapledFromDisplay(groupName) {
-  if (!navigator.mediaDevices?.getDisplayMedia) { toast(t('toast.streamUnsupported'), 'warn'); return; }
-  try {
-    const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
-    await attachLiveStream(groupName, stream);
-  } catch (err) {
-    if (err?.name === 'NotAllowedError') return; // user cancelled the picker
-    toast(t('toast.screenFailed', { err: err.message || err.name }), 'error');
   }
 }
 
@@ -374,8 +367,6 @@ function openMapledMenu(groupName, anchorEl) {
   const items = [
     [t('mapled.menu.file'),   () => importMapledForGroup(groupName)],
     [t('mapled.menu.camera'), () => loadMapledFromCamera(groupName)],
-    [t('mapled.menu.screen'), () => loadMapledFromDisplay(groupName)],
-    [t('mapled.menu.url'),    () => { const u = window.prompt(t('prompt.streamUrl')); if (u) loadMapledFromUrl(groupName, u); }],
     [t('mapled.menu.whep'),   () => { const u = window.prompt(t('prompt.whepUrl')); if (u) loadMapledFromUrl(groupName, u, 'whep'); }],
   ];
   const menu = document.createElement('ul');
@@ -1083,11 +1074,34 @@ updateModeStatus();
 updateFreezeAllLabel();
 rebuildGroupDropdown();
 
+// Read-only viewer mode for shared links. Opening a published /<slug> shows the
+// project's 3D scene with the live feed projected onto the LEDs, with all editing
+// chrome hidden and 3D picking disabled. The owner can bypass with ?edit=1.
+function enterViewerMode() {
+  _viewerMode = true;
+  document.body.classList.add('viewer-mode');
+  viewer.pickEnabled = false;
+  setMode('3d');
+  // Make sure the mapled overlay (the live texture on the LEDs) is showing.
+  try { viewer.mapledOverlay?.setVisible?.(true); } catch {}
+  // A small "VIEW ONLY" badge next to the brand.
+  const brand = document.querySelector('.brand');
+  if (brand && !document.getElementById('viewer-badge')) {
+    const b = document.createElement('span');
+    b.id = 'viewer-badge';
+    b.className = 'viewer-badge';
+    b.textContent = t('viewer.badge');
+    brand.appendChild(b);
+  }
+}
+
 // Start auto-save. If the URL points at a published project (/<slug>), load it;
 // otherwise offer to restore the previous local session.
 sections.startAutoSave();
 const _slug = location.pathname.replace(/^\/+|\/+$/g, '');
 if (_slug && /^[a-z0-9][a-z0-9-]{0,62}$/.test(_slug)) {
+  const _editMode = new URLSearchParams(location.search).has('edit');
+  if (!_editMode) enterViewerMode();
   showLoading(t('toast.loaded'));
   sections.loadFromServer(_slug).finally(() => hideLoading());
 } else {

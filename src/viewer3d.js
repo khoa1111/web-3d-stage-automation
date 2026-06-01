@@ -462,6 +462,7 @@ export class Viewer3D extends EventTarget {
   }
 
   _handleClick(e) {
+    if (this.pickEnabled === false) return; // read-only viewer: no LED editing
     const mesh = this._pickMesh(e);
     const additive = e.shiftKey || e.ctrlKey || e.metaKey;
     if (!mesh) {
@@ -527,6 +528,7 @@ export class Viewer3D extends EventTarget {
   }
 
   _handleHover(e) {
+    if (this.pickEnabled === false) return; // read-only viewer: no hover highlight
     if (this._dragStart) return; // skip while orbiting
     const mesh = this._pickMesh(e);
     if (mesh === this._hoverMesh) return;
