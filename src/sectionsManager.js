@@ -24,7 +24,7 @@ export class SectionsManager {
     this.viewer = viewer;
     this.editor = editor;
     this.undo = undo;
-    this._hooks = hooks; // { getModelFile, loadModelFromFile, loadMapledFromFile }
+    this._hooks = hooks; // { getModelFile, loadModelFromFile, loadMapledFromFile, loadMapledFromUrl }
     this._autoTimer = null;
     this._dlgRestore = document.getElementById('dlg-restore');
     this._dlgProjects = document.getElementById('dlg-projects');
@@ -447,6 +447,10 @@ export class SectionsManager {
       await this._restoreMedia(snap.assets.media, snap.view?.activeGroup);
     }
 
+    // Step 4: re-attach live streams (stream URL / WHEP). This is what makes a
+    // shared link show the feed live on the LEDs.
+    await this._restoreStreams(snap);
+
     this.undo.clear();
     toast(t('toast.openedProject', { name: snap.name || fileName }), 'success', 5000);
   }
@@ -532,6 +536,24 @@ export class SectionsManager {
     if (target != null) this.editor.setActiveGroup(target);
   }
 
+  // Reconnect every group that saved a live stream URL/WHEP endpoint. Runs after
+  // the LED layout + placements are applied, so the feed lands on the right LEDs.
+  async _restoreStreams(snap) {
+    const groups = snap.view?.groups || {};
+    const prevActive = this.editor.activeGroup;
+    for (const [name, g] of Object.entries(groups)) {
+      if (!g.streamUrl) continue;
+      try {
+        this.editor.setActiveGroup(name);
+        await this._hooks.loadMapledFromUrl?.(name, g.streamUrl, g.streamKind);
+      } catch (e) {
+        console.warn(`Could not reconnect stream for group "${name}":`, e);
+      }
+    }
+    const target = snap.view?.activeGroup ?? prevActive;
+    if (target != null) this.editor.setActiveGroup(target);
+  }
+
   // ---- Auto-save ----
 
   startAutoSave() {
@@ -588,6 +610,7 @@ export class SectionsManager {
           }
         }
         this._apply(snap);
+        await this._restoreStreams(snap);
         toast('Session restored. Reload the mapled image/video if needed.', 'success', 5000);
       });
       dlg.querySelector('#restore-no').addEventListener('click', () => dlg.close());
@@ -630,6 +653,10 @@ export class SectionsManager {
         overlayHidden: !!g.overlayHidden,
         flipH: !!g.flipH, flipV: !!g.flipV, rotation: g.rotation || 0,
         hasMedia: !!g.image,
+        // Re-attachable live source (stream URL / WHEP). No bytes to embed — the
+        // shared link reconnects the feed live on open.
+        streamUrl: g._streamUrl || null,
+        streamKind: g._streamKind || null,
       };
     }
     return out;
@@ -653,6 +680,8 @@ export class SectionsManager {
         ent.opacity = g.opacity ?? ent.opacity;
         ent.overlayHidden = !!g.overlayHidden;
         ent.flipH = !!g.flipH; ent.flipV = !!g.flipV; ent.rotation = g.rotation || 0;
+        ent._streamUrl = g.streamUrl || null;
+        ent._streamKind = g.streamKind || null;
       }
       if (snap.view.mapledPos) this.editor.mapled = snap.view.mapledPos;
       if (snap.view.opacity != null) this.editor.mapledOpacity = snap.view.opacity;

@@ -18,6 +18,7 @@ Dự án là một trang web tĩnh, chạy hoàn toàn trên trình duyệt — 
 - **2D Mapping editor** trên canvas: drag, resize 8 hướng, xoay, snap-to-grid.
 - **Marquee selection**: kéo chuột trên vùng trống để chọn nhiều LED bằng khung chữ nhật.
 - **Mapled hỗ trợ ảnh và video**: chế độ **Preview** chiếu video lên các tấm LED, có **Mask** để tô tối khu vực ngoài LED.
+- **Nguồn Mapled trực tiếp (Live)**: ngoài file cục bộ, nút Mapled mở menu chọn nguồn: **Camera / thiết bị thu** (dùng NDI qua "virtual webcam"), **Chia sẻ màn hình**, **Luồng URL** (HLS `.m3u8` / `.mp4`), và **WebRTC / WHEP** (ví dụ MediaMTX). Luồng URL/WHEP được lưu trong dự án nên mở link chia sẻ sẽ tự kết nối lại để xem trực tiếp (xem mục 8).
 - **Undo Ctrl+Z / Cmd+Z** (lưu 5 bước gần nhất).
 - **Lưu / Mở dự án trong trình duyệt** (localStorage), tự động lưu phiên hiện tại để mở lại sau.
 - **Lưu nâng cao** (Ctrl/Cmd+click nút Lưu): xuất bản dự án + asset lên Cloudflare để mở qua link công khai `/<slug>`, kèm trang **Admin** quản lý & thống kê lượt xem (xem mục 7).
@@ -222,3 +223,37 @@ wrangler dev
 ```
 
 > Migrate từ GitHub Pages: domain `stage-preview.felic.studio` được cấu hình lại trong dashboard Cloudflare Workers; file `CNAME` của GitHub Pages không còn cần thiết.
+
+## 8. Phát trực tiếp lên LED (Live / WebRTC)
+
+Mỗi nhóm LED có thể nhận một **nguồn video trực tiếp** thay cho file tĩnh. Bấm nút
+**Mapled** (hoặc *Import Image / Video* ở tab 2D) → menu hiện các lựa chọn:
+
+- **Tệp cục bộ** – như trước.
+- **Camera / thiết bị thu (NDI)** – `getUserMedia`. Trình duyệt không đọc NDI trực
+  tiếp; hãy dùng **NDI Tools → Virtual Input** (hoặc OBS bật *Virtual Camera* với
+  nguồn NDI) để biến composition After Effects/NDI thành một "webcam ảo", rồi chọn
+  thiết bị đó ở đây.
+- **Chia sẻ màn hình / cửa sổ** – `getDisplayMedia`; cách nhanh nhất là chia sẻ
+  thẳng cửa sổ After Effects.
+- **Luồng URL** – dán URL HLS `.m3u8` hoặc `.mp4`/`.webm` (HLS dùng hls.js tải động).
+- **WebRTC / WHEP (MediaMTX)** – độ trễ thấp (< 1s) cho phát trực tiếp.
+
+### Phát qua MediaMTX (WHEP)
+
+[MediaMTX](https://github.com/bluenviron/mediamtx) là media server tự host hỗ trợ
+WebRTC/WHEP. Quy trình:
+
+1. Đẩy nguồn vào MediaMTX (ví dụ OBS hoặc ffmpeg lấy NDI → RTMP/RTSP/SRT tới
+   MediaMTX, hoặc WHIP từ trình duyệt).
+2. URL đọc WHEP có dạng `http://<host>:8889/<đường-dẫn>/whep`. Dán vào lựa chọn
+   **WebRTC / WHEP** (URL `webrtc://…` hoặc kết thúc bằng `/whep` cũng được tự nhận).
+3. Để người khác xem qua **link chia sẻ**: **Lưu nâng cao** dự án (mục 7). Dự án
+   ghi nhớ URL luồng (không nhúng byte), nên mở `/<slug>` ở máy khác sẽ **tự kết
+   nối lại** luồng và chiếu trực tiếp lên LED.
+
+> **CORS/mạng**: máy người xem phải truy cập được MediaMTX. Bật CORS cho endpoint
+> WHEP (`webrtcAllowOrigin` / header `Access-Control-Allow-Origin`) và để server
+> công khai (hoặc cùng mạng). Một feed live không lưu được dạng file — nếu lưu
+> "kèm asset" thì nhóm dùng camera/màn hình sẽ rỗng khi mở lại; chỉ URL/WHEP mới
+> tự kết nối lại.

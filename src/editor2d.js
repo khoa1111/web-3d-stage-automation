@@ -20,15 +20,19 @@ const ROT_HANDLE_OFFSET = 22;
 // drawn. Internally tracked as a special activeGroup value.
 export const GROUP_ALL = '__all__';
 
-// Live streams (camera / screen share) back a <video> via srcObject rather than
-// src. When such a video is dropped or replaced we must stop its MediaStream
-// tracks, otherwise the capture device (and its "in use" indicator) stays live.
+// Live streams (camera / screen share / WebRTC) back a <video> via srcObject
+// rather than src. When such a video is dropped or replaced we must stop its
+// MediaStream tracks (otherwise the capture device stays live) and tear down any
+// attached WebRTC peer connection or hls.js instance hanging off the element.
 export function stopLiveStream(el) {
-  const ms = el && el.srcObject;
+  if (!el) return;
+  const ms = el.srcObject;
   if (ms && typeof ms.getTracks === 'function') {
     for (const tr of ms.getTracks()) { try { tr.stop(); } catch {} }
     el.srcObject = null;
   }
+  if (el._pc)  { try { el._pc.close();    } catch {} el._pc = null; }
+  if (el._hls) { try { el._hls.destroy(); } catch {} el._hls = null; }
 }
 
 export class Editor2D extends EventTarget {
@@ -118,7 +122,7 @@ export class Editor2D extends EventTarget {
   static cloneGroupsMap(src) {
     const out = new Map();
     for (const [name, s] of src.entries()) {
-      const c = { x: s.x, y: s.y, scale: s.scale, opacity: s.opacity, overlayHidden: s.overlayHidden, flipH: !!s.flipH, flipV: !!s.flipV, rotation: s.rotation || 0, _sourceFile: s._sourceFile, image: null };
+      const c = { x: s.x, y: s.y, scale: s.scale, opacity: s.opacity, overlayHidden: s.overlayHidden, flipH: !!s.flipH, flipV: !!s.flipV, rotation: s.rotation || 0, _sourceFile: s._sourceFile, _streamUrl: s._streamUrl || null, _streamKind: s._streamKind || null, image: null };
       if (s.image && s.image.src) {
         if (s.image instanceof HTMLVideoElement) {
           const v = document.createElement('video');
@@ -226,7 +230,10 @@ export class Editor2D extends EventTarget {
     this.render();
   }
 
-  setMapledImage(src, sourceFile = null) {
+  // streamInfo = { url, kind } for re-attachable live sources (a stream URL or a
+  // WebRTC/WHEP endpoint). Persisted in the project so a shared link reconnects
+  // the live feed. Local files (sourceFile) and capture devices have none.
+  setMapledImage(src, sourceFile = null, streamInfo = null) {
     const key = this._activeKey();
     const g = this._ensureGroup(key);
 
@@ -241,8 +248,12 @@ export class Editor2D extends EventTarget {
     }
 
     g.image = src;
-    // Stash the original File so save-with-assets can embed the bytes.
+    // Stash the original File so save-with-assets can embed the bytes; a stream
+    // source replaces any prior file. Record the re-attachable stream URL/kind.
     if (sourceFile) g._sourceFile = sourceFile;
+    else if (streamInfo) g._sourceFile = null;
+    g._streamUrl = streamInfo?.url || null;
+    g._streamKind = streamInfo?.kind || null;
     if (src) {
       g.x = 60; g.y = 60; g.scale = 1;
     }
