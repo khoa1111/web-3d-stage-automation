@@ -194,6 +194,7 @@ export class SectionsManager {
                      style="flex:1; background:var(--bg-input); border:1px solid var(--border); color:var(--fg); padding:8px 10px; border-radius:6px; font-size:13px"/>
             </div>
           </label>
+          <div id="adv-status" style="display:none; align-items:center; gap:8px; font-size:12px; line-height:1.4"></div>
         </div>
         <div class="dlg-footer">
           <button id="adv-cancel" type="button" class="btn">${this._txt('cancel', 'Cancel')}</button>
@@ -202,18 +203,40 @@ export class SectionsManager {
       </form>`;
 
     const ok = dlg.querySelector('#adv-ok');
-    dlg.querySelector('#adv-cancel').addEventListener('click', () => dlg.close());
+    const cancel = dlg.querySelector('#adv-cancel');
+    const okLabel = this._txt('adv.publish', 'Publish');
+    const statusEl = dlg.querySelector('#adv-status');
+
+    const setStatus = (msg, kind) => {
+      if (!msg) { statusEl.style.display = 'none'; statusEl.innerHTML = ''; return; }
+      const icon = kind === 'loading' ? '<span class="inline-spinner"></span>'
+        : kind === 'error' ? '<span style="color:#ec8a8a; font-weight:700">✕</span>'
+        : '';
+      statusEl.style.display = 'flex';
+      statusEl.style.color = kind === 'error' ? '#ec8a8a' : 'var(--muted)';
+      statusEl.innerHTML = `${icon}<span>${msg}</span>`;
+    };
+    const setBusy = (busy) => {
+      ok.disabled = busy;
+      cancel.disabled = busy;
+      ok.innerHTML = busy
+        ? `<span class="inline-spinner" style="margin-right:6px"></span>${this._txt('adv.publishing', 'Publishing…')}`
+        : okLabel;
+    };
+
+    cancel.addEventListener('click', () => dlg.close());
     ok.addEventListener('click', async () => {
       const name = (dlg.querySelector('#adv-name').value || '').trim();
       const slug = (dlg.querySelector('#adv-slug').value || '').trim().toLowerCase();
       if (!name) { toast(t('prompt.nameEmpty'), 'warn'); return; }
       if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(slug)) {
-        toast(this._txt('adv.badSlug', 'Slug may only contain a-z, 0-9 and hyphens.'), 'warn');
+        setStatus(this._txt('adv.badSlug', 'Slug may only contain a-z, 0-9 and hyphens.'), 'error');
         return;
       }
-      ok.disabled = true;
+      setBusy(true);
       try {
         if (!authed) {
+          setStatus(this._txt('adv.authing', 'Signing in…'), 'loading');
           const user = dlg.querySelector('#adv-user').value;
           const password = dlg.querySelector('#adv-pass').value;
           const lr = await fetch('/api/auth/login', {
@@ -221,34 +244,103 @@ export class SectionsManager {
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ user, password }),
           });
-          if (!lr.ok) { toast(this._txt('adv.authFailed', 'Login failed.'), 'error'); return; }
+          if (!lr.ok) {
+            const reason = lr.status === 401
+              ? this._txt('adv.authFailed', 'Login failed.')
+              : `${this._txt('adv.authFailed', 'Login failed.')} (HTTP ${lr.status})`;
+            setStatus(reason, 'error');
+            setBusy(false);
+            return;
+          }
         }
-        await this._publish(name, slug);
-        dlg.close();
+        setStatus(this._txt('adv.uploading', 'Uploading project + assets…'), 'loading');
+        await this._publish(name, slug, (msg) => setStatus(msg, 'loading'));
+        setStatus(this._txt('adv.published', 'Published to /{slug}').replace('{slug}', slug), 'done');
+        toast(this._txt('adv.published', 'Published to /{slug}').replace('{slug}', slug), 'success', 6000);
+        setTimeout(() => dlg.close(), 700);
       } catch (e) {
-        toast(t('toast.saveFailed', { err: e.message }), 'error');
-      } finally {
-        ok.disabled = false;
+        setStatus(this._publishError(e), 'error');
+        setBusy(false);
       }
     });
     dlg.showModal();
   }
 
-  async _publish(name, slug) {
+  async _publish(name, slug, onProgress) {
     const snap = this._capture(name);
     const { files, manifest } = await this._gatherAssetFiles();
     snap.assets = manifest;
 
-    const fd = new FormData();
-    fd.set('slug', slug);
-    fd.set('name', name);
-    fd.set('fsp', new Blob([JSON.stringify(snap)], { type: 'application/json' }), 'project.fsp');
-    for (const { field, file } of files) fd.append(field, file, file.name);
-
-    const r = await fetch('/api/saves', { method: 'POST', body: fd });
+    // 1. Create the save (small JSON) and get presigned R2 upload URLs.
+    const assetsMeta = files.map(({ field, file }) => ({
+      key: field.slice('asset:'.length),
+      size: file.size,
+    }));
+    const r = await fetch('/api/saves', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ slug, name, fsp: snap, assets: assetsMeta }),
+    });
     const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
-    toast(this._txt('adv.published', 'Published to /{slug}').replace('{slug}', slug), 'success', 6000);
+    if (!r.ok) {
+      const err = new Error(data.error || `HTTP ${r.status}`);
+      err.status = r.status;
+      throw err;
+    }
+    const urlByKey = new Map((data.uploads || []).map((u) => [u.key, u.url]));
+
+    // 2. Upload each asset directly to R2 via its presigned URL. Roll back the
+    //    save if any upload fails so we never leave a half-published project.
+    try {
+      let i = 0;
+      for (const { field, file } of files) {
+        const key = field.slice('asset:'.length);
+        const put = urlByKey.get(key);
+        if (!put) continue;
+        i += 1;
+        onProgress?.(this._txt('adv.uploadingN', 'Uploading asset {i}/{n}…')
+          .replace('{i}', i).replace('{n}', files.length));
+        const pr = await fetch(put, {
+          method: 'PUT',
+          body: file,
+          headers: { 'content-type': file.type || 'application/octet-stream' },
+        });
+        if (!pr.ok) throw new Error(`Asset upload failed (HTTP ${pr.status})`);
+      }
+      // 3. All assets in place — enable the save.
+      onProgress?.(this._txt('adv.finalizing', 'Finalizing…'));
+      await fetch(`/api/saves/${encodeURIComponent(slug)}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ enabled: true }),
+      });
+    } catch (uploadErr) {
+      // Best-effort rollback of the reserved (still-disabled) save.
+      try { await fetch(`/api/saves/${encodeURIComponent(slug)}`, { method: 'DELETE' }); } catch {}
+      uploadErr.upload = true;
+      throw uploadErr;
+    }
+  }
+
+  // Turn a publish failure into a human-readable reason.
+  _publishError(e) {
+    if (e.status === 413) {
+      return this._txt('adv.tooLarge',
+        'Upload too large — the server rejected it (request size limit). Try a smaller model/media file.');
+    }
+    // An asset PUT that fails with no HTTP status is almost always the R2
+    // bucket missing a CORS rule for this site, or the network dropping.
+    if (e.upload && e instanceof TypeError) {
+      return this._txt('adv.cors',
+        'Direct upload to storage was blocked — the R2 bucket needs a CORS rule allowing PUT from this site (see README).');
+    }
+    if (e.upload || e.network) {
+      return this._txt('adv.uploadFailed',
+        'Asset upload failed. Check your connection and try again.') +
+        (e.message ? ` (${e.message})` : '');
+    }
+    const base = this._txt('adv.failed', 'Publish failed');
+    return e.message ? `${base}: ${e.message}` : base;
   }
 
   // Load a server-stored project by slug (called on boot for /<slug> URLs).

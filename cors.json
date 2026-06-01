@@ -1,0 +1,8 @@
+[
+  {
+    "AllowedOrigins": ["https://stage-preview.felic.studio", "https://stagepreview.felic.studio", "http://localhost:8787"],
+    "AllowedMethods": ["PUT"],
+    "AllowedHeaders": ["content-type"],
+    "MaxAgeSeconds": 3600
+  }
+]
