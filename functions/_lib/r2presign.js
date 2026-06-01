@@ -6,7 +6,7 @@
 //   R2_ACCOUNT_ID         e.g. 3ac9c954...  (the <id> in <id>.r2.cloudflarestorage.com)
 //   R2_ACCESS_KEY_ID      R2 S3 API access key id
 //   R2_SECRET_ACCESS_KEY  R2 S3 API secret
-//   R2_BUCKET_NAME        bucket name (defaults to "web-3d-stage-automation")
+//   R2_BUCKET_NAME        bucket name (defaults to "stage-assets")
 
 const enc = new TextEncoder();
 
@@ -32,7 +32,7 @@ export function canPresign(env) {
 
 export async function presignPut(env, key, { expires = 3600 } = {}) {
   const account   = env.R2_ACCOUNT_ID;
-  const bucket    = env.R2_BUCKET_NAME || 'web-3d-stage-automation';
+  const bucket    = env.R2_BUCKET_NAME || 'stage-assets';
   const accessKey = env.R2_ACCESS_KEY_ID;
   const secret    = env.R2_SECRET_ACCESS_KEY;
   const host      = `${account}.r2.cloudflarestorage.com`;

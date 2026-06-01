@@ -149,7 +149,7 @@ Ngoài việc tải file `.fsp` về máy, dự án có thể **xuất bản (pu
 | Thành phần | Vai trò |
 |---|---|
 | **Cloudflare Workers** (`worker.js`) | API + định tuyến `/<slug>` + phục vụ asset tĩnh (`ASSETS`) |
-| **R2** (`BUCKET`, bucket `web-3d-stage-automation`) | Lưu `project.fsp`, file asset, và `meta.json` (metadata + lượt xem) theo prefix `saves/<slug>/` |
+| **R2** (`BUCKET`, bucket `stage-assets`) | Lưu `project.fsp`, file asset, và `meta.json` (metadata + lượt xem) theo prefix `saves/<slug>/` |
 | Secrets | `ADMIN_USER`, `ADMIN_PASSWORD_HASH`, `SESSION_SECRET`, `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME` |
 
 > Không dùng D1 — toàn bộ metadata (tên, bật/tắt, lượt xem theo ngày) lưu trong `saves/<slug>/meta.json` trên R2.
@@ -173,7 +173,7 @@ Không có user/password mặc định — bạn tự cấu hình qua 3 secret �
 
 ```bash
 # 1. Tạo bucket R2 (tên phải trùng phạm vi của R2 API token)
-wrangler r2 bucket create web-3d-stage-automation
+wrangler r2 bucket create stage-assets
 
 # 2. Đặt secrets đăng nhập
 echo "admin"                          | wrangler secret put ADMIN_USER
@@ -184,10 +184,10 @@ openssl rand -hex 32                  | wrangler secret put SESSION_SECRET
 echo "<account-id>"        | wrangler secret put R2_ACCOUNT_ID        # <id> trong <id>.r2.cloudflarestorage.com
 echo "<access-key-id>"     | wrangler secret put R2_ACCESS_KEY_ID
 echo "<secret-access-key>" | wrangler secret put R2_SECRET_ACCESS_KEY
-echo "web-3d-stage-automation" | wrangler secret put R2_BUCKET_NAME
+echo "stage-assets" | wrangler secret put R2_BUCKET_NAME
 
 # 4. Đặt CORS cho bucket để trình duyệt PUT thẳng lên R2 (xem cors.json)
-wrangler r2 bucket cors put web-3d-stage-automation --file cors.json
+wrangler r2 bucket cors put stage-assets --file cors.json
 
 # 5. Deploy
 wrangler deploy
