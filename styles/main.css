@@ -976,6 +976,7 @@ code {
 .howto { padding-left: 18px; margin: 0; }
 .howto li { margin-bottom: 7px; }
 .howto b { color: var(--accent-2); }
+.howto code { overflow-wrap: anywhere; word-break: break-word; }
 
 
 /* ============ Status bar ============ */

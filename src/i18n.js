@@ -160,6 +160,7 @@ const DICT = {
     'guide.l2': 'Bấm vào nhóm hoặc mesh trong khung 3D để đánh dấu. Bấm vào <b>nhóm có tên LED</b> để đánh dấu cả cụm. Dùng <b>Tự nhận diện</b> cho nhanh.',
     'guide.l3': 'Chuyển sang <b>Mapping 2D</b>. Chọn một nhóm, sau đó bấm nút <b>🖼</b> trong danh sách LED PANELS (hoặc nút <b>Import Image / Video</b> trên thanh công cụ) để tải ảnh/video tham chiếu. Kéo các bảng LED cho khớp với hình ảnh.',
     'guide.l4': 'Dùng HUD <b>◀ ▶ +</b> ở góc dưới-trái màn hình 3D để tạo và chuyển đổi giữa các <b>cảnh</b> (mỗi cảnh lưu riêng ảnh/video đã tải). Bật <b>Xem trước</b> để xem video ánh xạ lên LED. <b>Lưu</b> dự án (Ctrl+S) để dùng lại.',
+    'guide.l5': 'Phát trực tiếp (WebRTC/WHEP): bấm nút <b>🖼</b> của nhóm → <b>Luồng WebRTC / WHEP</b>, rồi dán URL WHEP từ MediaMTX, ví dụ <code>https://ndi.felic.studio/live/ae/whep</code>. Luồng chiếu trực tiếp lên LED và được lưu kèm link chia sẻ.',
 
     'status.ready': 'Sẵn sàng. Mở mô hình 3D để bắt đầu.',
     'status.mode': 'Chế độ',
@@ -392,6 +393,7 @@ const DICT = {
     'guide.l2': 'Click any group or mesh in the 3D view to mark it. Click a <b>LED-named group</b> to mark all panels inside at once. Use <b>Auto-detect</b> for quick detection.',
     'guide.l3': 'Switch to <b>2D Mapping</b>. Select a group, then click the <b>🖼</b> button in the LED PANELS list (or <b>Import Image / Video</b> in the toolbar) to load a reference image or video per group. Drag panels to align them.',
     'guide.l4': 'Use the <b>◀ ▶ +</b> HUD (bottom-left of the 3D view) to create and switch between <b>scenes</b> — each scene stores its own media per group. Enable <b>Mapled overlay</b> to preview the video mapped onto LEDs. <b>Save</b> your project (Ctrl+S) to resume later.',
+    'guide.l5': 'Live WebRTC (WHEP): click a group’s <b>🖼</b> button → <b>WebRTC / WHEP stream</b>, then paste a MediaMTX WHEP URL, e.g. <code>https://ndi.felic.studio/live/ae/whep</code>. It projects live onto the LEDs and is saved with the shared link.',
 
     'status.ready': 'Ready. Open a 3D model to begin.',
     'status.mode': 'Mode',
