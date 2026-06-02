@@ -236,6 +236,8 @@ code {
    affordances) and keep only the FOV row of the right toolbar. */
 .viewer-mode .view-toolbar:not(.view-toolbar-right) { display: none !important; }
 .viewer-mode .view-toolbar-right > :not(.tool-fov) { display: none !important; }
+/* No buttons to size against in viewer mode — give the slider a fixed width. */
+.viewer-mode #cam-fov { flex: none; width: 120px; }
 /* Scenes can be switched but not created in view-only mode. */
 .viewer-mode .scene-add { display: none !important; }
 .viewer-badge {
@@ -455,8 +457,10 @@ code {
 
 /* FOV range slider in the 3D toolbar — native look, themed with the accent. */
 #cam-fov {
-  flex: 1 1 0;          /* grow to fill the FOV row so it spans the buttons' width */
-  min-width: 0;
+  /* width:0 keeps the slider from inflating the toolbar's intrinsic width;
+     flex-grow then stretches it to fill the FOV row (= the two buttons' width). */
+  flex: 1 1 0;
+  width: 0; min-width: 0;
   margin: 0;
   vertical-align: middle;
   accent-color: var(--accent);
@@ -783,10 +787,15 @@ code {
 /* FOV control sits on its own full-width row beneath the toolbar buttons. */
 .tool-fov { flex-basis: 100%; display: flex; align-items: center; gap: 4px; }
 
-/* Top-right overlay toolbar (render toggles) */
+/* Top-right overlay toolbar (render toggles). A 2-column grid so the two
+   buttons define the box width and the FOV row spans exactly across them. */
 .view-toolbar-right {
   left: auto; right: 12px;
+  display: grid;
+  grid-template-columns: auto auto;
+  gap: 4px;
 }
+.view-toolbar-right .tool-fov { grid-column: 1 / -1; }
 
 /* Import Image / Video button — primary accent when enabled, dimmed when not. */
 .tool-btn-primary.active {
