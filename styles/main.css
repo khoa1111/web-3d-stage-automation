@@ -230,14 +230,12 @@ code {
 .viewer-mode #btn-save-project,
 .viewer-mode #btn-open-project,
 .viewer-mode #view-2d,
-.viewer-mode .view-toolbar-right,
 .viewer-mode .view-hint { display: none !important; }
 .viewer-mode .workspace { flex: 1; }
-/* Keep only the FOV control in the 3D toolbar (camera presets, grid, overlay,
-   etc. are editing affordances and stay hidden). */
-.viewer-mode .view-toolbar > :not(.tool-fov) {
-  display: none !important;
-}
+/* Hide the left toolbar entirely (camera presets, grid, overlay are editing
+   affordances) and keep only the FOV row of the right toolbar. */
+.viewer-mode .view-toolbar:not(.view-toolbar-right) { display: none !important; }
+.viewer-mode .view-toolbar-right > :not(.tool-fov) { display: none !important; }
 /* Scenes can be switched but not created in view-only mode. */
 .viewer-mode .scene-add { display: none !important; }
 .viewer-badge {
