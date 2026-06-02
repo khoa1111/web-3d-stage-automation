@@ -637,6 +637,8 @@ export class SectionsManager {
         mapledPos: { ...m },
         opacity: this.editor.mapledOpacity,
         activeGroup: this.editor.activeGroup,
+        // 3D camera: FOV + position + orbit target (reproduces the exact view).
+        camera: this.viewer.getCameraState?.(),
         // Per-group mapled position/scale survives even when assets aren't
         // embedded — re-loading the same media will land in the right place.
         groups: this._captureGroups(),
@@ -686,6 +688,8 @@ export class SectionsManager {
       if (snap.view.mapledPos) this.editor.mapled = snap.view.mapledPos;
       if (snap.view.opacity != null) this.editor.mapledOpacity = snap.view.opacity;
       if (snap.view.activeGroup != null) this.editor.setActiveGroup(snap.view.activeGroup);
+      // Restore the 3D camera last so it isn't overridden by model auto-framing.
+      if (snap.view.camera) this.viewer.setCameraState?.(snap.view.camera);
     }
     this.editor.render();
   }

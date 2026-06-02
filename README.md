@@ -117,7 +117,16 @@ Mỗi dự án lưu dưới khoá `fs.stage.project.<encodedName>`. Phiên hiệ
       "map2d": { "x": 60, "y": 60, "w": 1200, "h": 600, "rotation": 0 }
     }
   ],
-  "view": { "scale": 1, "tx": 0, "ty": 0, "mapledPos": {"x":60,"y":60,"scale":1}, "opacity": 0.6 }
+  "view": {
+    "scale": 1, "tx": 0, "ty": 0,
+    "mapledPos": {"x":60,"y":60,"scale":1}, "opacity": 0.6,
+    "camera": {
+      "fov": 45,
+      "position": {"x":22,"y":18,"z":22},
+      "target": {"x":0,"y":0,"z":0},
+      "quaternion": {"x":0,"y":0,"z":0,"w":1}
+    }
+  }
 }
 ```
 

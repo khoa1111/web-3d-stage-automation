@@ -246,6 +246,33 @@ export class Viewer3D extends EventTarget {
   }
   getFov() { return this.camera.fov; }
 
+  // Snapshot the camera for project save: FOV + position + orbit target. With an
+  // OrbitControls camera, position and target fully determine the view rotation.
+  getCameraState() {
+    const p = this.camera.position;
+    const tgt = this.controls.target;
+    const q = this.camera.quaternion;
+    return {
+      fov: this.camera.fov,
+      position: { x: p.x, y: p.y, z: p.z },
+      target: { x: tgt.x, y: tgt.y, z: tgt.z },
+      quaternion: { x: q.x, y: q.y, z: q.z, w: q.w },
+    };
+  }
+
+  // Restore a camera snapshot produced by getCameraState().
+  setCameraState(s) {
+    if (!s) return;
+    if (typeof s.fov === 'number') this.camera.fov = Math.max(10, Math.min(120, s.fov));
+    if (s.position) this.camera.position.set(s.position.x, s.position.y, s.position.z);
+    if (s.target) this.controls.target.set(s.target.x, s.target.y, s.target.z);
+    this.camera.updateProjectionMatrix();
+    this.controls.update(); // re-derive orientation from position + target
+    this.requestRender();
+    // Let the UI (FOV slider) resync to the restored value.
+    try { window.dispatchEvent(new CustomEvent('viewer-camera-changed')); } catch {}
+  }
+
   resize() {
     const w = this.container.clientWidth;
     const h = this.container.clientHeight;

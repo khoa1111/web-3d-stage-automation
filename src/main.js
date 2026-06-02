@@ -726,6 +726,12 @@ fovInput.addEventListener('input', (e) => {
   viewer.setFov(v);
   fovVal.textContent = `${Math.round(v)}°`;
 });
+// Keep the FOV slider in sync when the camera is restored from a saved project.
+window.addEventListener('viewer-camera-changed', () => {
+  const f = Math.round(viewer.getFov());
+  fovInput.value = String(f);
+  fovVal.textContent = `${f}°`;
+});
 
 const overlay3dBtn = $('#toggle-overlay-3d');
 overlay3dBtn.addEventListener('click', () => {
