@@ -18,6 +18,8 @@ Dự án là một trang web tĩnh, chạy hoàn toàn trên trình duyệt — 
 - **2D Mapping editor** trên canvas: drag, resize 8 hướng, xoay, snap-to-grid.
 - **Marquee selection**: kéo chuột trên vùng trống để chọn nhiều LED bằng khung chữ nhật.
 - **Mapled hỗ trợ ảnh và video**: chế độ **Preview** chiếu video lên các tấm LED, có **Mask** để tô tối khu vực ngoài LED.
+- **Nguồn Mapled trực tiếp (Live)**: ngoài file cục bộ, nút Mapled mở menu chọn nguồn: **Camera / thiết bị thu** (dùng NDI qua "virtual webcam") và **WebRTC / WHEP** (ví dụ MediaMTX). URL WHEP được lưu trong dự án nên mở link chia sẻ sẽ tự kết nối lại để xem trực tiếp (xem mục 8).
+- **Scene (cảnh)**: mỗi scene giữ một bộ media riêng cho các nhóm LED; nút **+** tạo scene mới (sao chép scene hiện tại), menu scene có nút **×** để xoá. Khi lưu dự án, **tất cả scene** đều được lưu (kể cả media khi lưu "kèm asset").
 - **Undo Ctrl+Z / Cmd+Z** (lưu 5 bước gần nhất).
 - **Lưu / Mở dự án trong trình duyệt** (localStorage), tự động lưu phiên hiện tại để mở lại sau.
 - **Lưu nâng cao** (Ctrl/Cmd+click nút Lưu): xuất bản dự án + asset lên Cloudflare để mở qua link công khai `/<slug>`, kèm trang **Admin** quản lý & thống kê lượt xem (xem mục 7).
@@ -116,7 +118,16 @@ Mỗi dự án lưu dưới khoá `fs.stage.project.<encodedName>`. Phiên hiệ
       "map2d": { "x": 60, "y": 60, "w": 1200, "h": 600, "rotation": 0 }
     }
   ],
-  "view": { "scale": 1, "tx": 0, "ty": 0, "mapledPos": {"x":60,"y":60,"scale":1}, "opacity": 0.6 }
+  "view": {
+    "scale": 1, "tx": 0, "ty": 0,
+    "mapledPos": {"x":60,"y":60,"scale":1}, "opacity": 0.6,
+    "camera": {
+      "fov": 45,
+      "position": {"x":22,"y":18,"z":22},
+      "target": {"x":0,"y":0,"z":0},
+      "quaternion": {"x":0,"y":0,"z":0,"w":1}
+    }
+  }
 }
 ```
 
@@ -222,3 +233,40 @@ wrangler dev
 ```
 
 > Migrate từ GitHub Pages: domain `stage-preview.felic.studio` được cấu hình lại trong dashboard Cloudflare Workers; file `CNAME` của GitHub Pages không còn cần thiết.
+
+## 8. Phát trực tiếp lên LED (Live / WebRTC)
+
+Mỗi nhóm LED có thể nhận một **nguồn video trực tiếp** thay cho file tĩnh. Bấm nút
+**Mapled** (hoặc *Import Image / Video* ở tab 2D) → menu hiện các lựa chọn:
+
+- **Tệp cục bộ** – như trước.
+- **Camera / thiết bị thu (NDI)** – `getUserMedia`. Trình duyệt không đọc NDI trực
+  tiếp; hãy dùng **NDI Tools → Virtual Input** (hoặc OBS bật *Virtual Camera* với
+  nguồn NDI) để biến composition After Effects/NDI thành một "webcam ảo", rồi chọn
+  thiết bị đó ở đây.
+- **WebRTC / WHEP (MediaMTX)** – độ trễ thấp (< 1s) cho phát trực tiếp.
+
+### Phát qua MediaMTX (WHEP)
+
+[MediaMTX](https://github.com/bluenviron/mediamtx) là media server tự host hỗ trợ
+WebRTC/WHEP. Quy trình:
+
+1. Đẩy nguồn vào MediaMTX (ví dụ OBS hoặc ffmpeg lấy NDI → RTMP/RTSP/SRT tới
+   MediaMTX, hoặc WHIP từ trình duyệt).
+2. URL đọc WHEP có dạng `http://<host>:8889/<đường-dẫn>/whep`. Dán vào lựa chọn
+   **WebRTC / WHEP** (URL `webrtc://…` hoặc kết thúc bằng `/whep` cũng được tự nhận).
+3. Để người khác xem qua **link chia sẻ**: **Lưu nâng cao** dự án (mục 7). Dự án
+   ghi nhớ URL luồng (không nhúng byte), nên mở `/<slug>` ở máy khác sẽ **tự kết
+   nối lại** luồng và chiếu trực tiếp lên LED.
+
+> **CORS/mạng**: máy người xem phải truy cập được MediaMTX. Bật CORS cho endpoint
+> WHEP (`webrtcAllowOrigin` / header `Access-Control-Allow-Origin`) và để server
+> công khai (hoặc cùng mạng). Một feed live không lưu được dạng file — nếu lưu
+> "kèm asset" thì nhóm dùng camera sẽ rỗng khi mở lại; chỉ WHEP mới tự kết nối lại.
+
+### Chế độ xem (link chia sẻ)
+
+Khi mở một dự án đã xuất bản qua `/<slug>`, trang vào **chế độ xem chỉ-đọc**: ẩn
+toàn bộ panel/thanh công cụ chỉnh sửa, khóa thao tác chọn LED trong 3D, và chiếu
+luồng WHEP trực tiếp lên các tấm LED (chỉ xoay/zoom được). Chủ dự án muốn mở để
+chỉnh sửa thì thêm `?edit=1` vào link (ví dụ `/<slug>?edit=1`).

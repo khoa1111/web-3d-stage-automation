@@ -76,6 +76,8 @@ export class MapledOverlay3D {
     /** @type {Map<string, {mesh:THREE.Mesh, material:THREE.ShaderMaterial, srcTex:THREE.Texture|null, maskCanvas:HTMLCanvasElement, maskCtx:CanvasRenderingContext2D, maskTex:THREE.CanvasTexture, srcKey:any}>} */
     this._entries = new Map();
     this._hiddenMeshes = new Set();
+    // Last frame's hidden-mesh set, to detect when shadow casters changed.
+    this._prevHidden = new Set();
 
     this._enabled = editor.getOverlay3dEnabled?.() ?? true;
 
@@ -99,6 +101,7 @@ export class MapledOverlay3D {
 
     if (!this._enabled) {
       for (const e of this._entries.values()) e.mesh.visible = false;
+      this._afterVisibilityUpdate();
       return;
     }
 
@@ -156,6 +159,25 @@ export class MapledOverlay3D {
     for (const [name, entry] of this._entries) {
       if (!activeGroups.has(name)) entry.mesh.visible = false;
     }
+
+    this._afterVisibilityUpdate();
+  }
+
+  // The overlay always needs a frame after refresh (it moves planes, swaps
+  // textures, toggles visibility). Shadows, however, only need rebaking when the
+  // set of hidden LED meshes — the shadow casters the overlay covers — actually
+  // changes; overlay planes don't cast shadows, so repositioning them (a mapled
+  // drag/scale) must NOT trigger the expensive shadow pass.
+  _afterVisibilityUpdate() {
+    let castersChanged = this._hiddenMeshes.size !== this._prevHidden.size;
+    if (!castersChanged) {
+      for (const m of this._hiddenMeshes) {
+        if (!this._prevHidden.has(m)) { castersChanged = true; break; }
+      }
+    }
+    this._prevHidden = new Set(this._hiddenMeshes);
+    if (castersChanged) this.viewer?.invalidateShadows?.();
+    else this.viewer?.requestRender?.();
   }
 
   // ---------- Per-group resources ----------

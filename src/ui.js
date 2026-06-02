@@ -37,7 +37,15 @@ export class UI {
     viewer3d.addEventListener?.('highlight-changed', () => { this._scrollPending = true; this.renderObjectTree(); });
 
     // Keep the per-group mapled buttons (loaded state + scene badge) current.
-    editor2d.addEventListener?.('mapled-changed', () => this.renderLedList());
+    // mapled-changed also fires on every drag/scale tween; the LED list only
+    // reflects media *presence* and the active scene, so skip the costly full
+    // DOM rebuild unless that signature actually changed.
+    editor2d.addEventListener?.('mapled-changed', () => {
+      const sig = this._mapledButtonsSignature();
+      if (sig === this._lastMapledSig) return;
+      this._lastMapledSig = sig;
+      this.renderLedList();
+    });
 
     // Re-render dynamic content on language change.
     i18n.addEventListener('change', () => {
@@ -198,6 +206,16 @@ export class UI {
   }
 
   // ============ LED list ============
+  // Cheap fingerprint of everything the mapled buttons in the LED list depend
+  // on: the active scene number and which groups currently have media loaded.
+  // Used to avoid rebuilding the whole list on every mapled drag/scale tween.
+  _mapledButtonsSignature() {
+    let s = `s${window.__app?.scenes?.current ?? 0}|`;
+    const map = this.editor?.getGroupsMap?.();
+    if (map) for (const [name, g] of map) if (g.image) s += name + ';';
+    return s;
+  }
+
   renderLedList() {
     const list = $('#led-list');
     const empty = $('#empty-led');
@@ -287,7 +305,7 @@ export class UI {
       const mapBtn = header.querySelector('.grp-mapled');
       mapBtn?.addEventListener('click', (e) => {
         e.stopPropagation();
-        window.__app?.importMapledForGroup?.(groupName);
+        window.__app?.openMapledMenu?.(groupName, mapBtn);
       });
 
       if (isReal) {

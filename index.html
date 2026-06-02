@@ -49,6 +49,7 @@
         <button id="vid-play" class="btn btn-navy btn-sm" title="Play / Pause" aria-label="Play / Pause">▶</button>
         <input id="vid-seek" type="range" min="0" max="1000" value="0" />
         <span id="vid-time" class="t-mono">00:00 / 00:00</span>
+        <span id="vid-live" class="vid-live-badge hidden"><span class="vid-live-label" data-i18n="video.live">LIVE</span></span>
       </div>
 
       <div class="divider"></div>
@@ -71,7 +72,8 @@
         <span data-i18n="topbar.open">Projects</span>
       </button>
       <input id="file-project" type="file" accept=".fsp,application/json,.json" hidden />
-      <!-- Mapled / video import (per-group import buttons trigger this; no standalone topbar button) -->
+      <!-- Mapled source picker: the per-group buttons open a small menu (local
+           file / camera / WebRTC-WHEP); "Local file" triggers this input. -->
       <input id="file-mapled" type="file" accept="image/*,video/*" hidden />
     </div>
   </header>
@@ -284,6 +286,7 @@
               <li data-i18n="guide.l2"></li>
               <li data-i18n="guide.l3"></li>
               <li data-i18n="guide.l4"></li>
+              <li data-i18n="guide.l5"></li>
             </ol>
           </div>
         </div>

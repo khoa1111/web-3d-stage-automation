@@ -24,6 +24,12 @@ export class Viewer3D extends EventTarget {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // Shadows are world-space: camera orbit and video playback don't change
+    // them, only moving/added geometry and LED-mesh visibility do. Drive the
+    // (expensive 2048² PCF-soft) shadow pass manually via invalidateShadows()
+    // instead of recomputing it on every rendered frame.
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true; // bake once on first frame
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     container.appendChild(this.renderer.domElement);
 
@@ -77,10 +83,10 @@ export class Viewer3D extends EventTarget {
     this._kickLoop();
 
     // OrbitControls fires 'change' on every camera tweak — request one frame.
-    this.controls.addEventListener('change', () => this._needsRender = true);
+    this.controls.addEventListener('change', () => this.requestRender());
 
-    ledManager.on('selection', () => { this._refreshSelectionVisuals(); this._needsRender = true; });
-    ledManager.on('change',    () => { this._refreshSelectionVisuals(); this._needsRender = true; });
+    ledManager.on('selection', () => { this._refreshSelectionVisuals(); this.requestRender(); });
+    ledManager.on('change',    () => { this._refreshSelectionVisuals(); this.requestRender(); });
   }
 
   // Pause / resume the render loop. Called by main.js when switching to 2D.
@@ -117,6 +123,13 @@ export class Viewer3D extends EventTarget {
   }
 
   requestRender() { this._needsRender = true; this._kickLoop(); }
+
+  // Mark the shadow map dirty so it is recomputed on the next frame. Call this
+  // whenever shadow casters change (model loaded, mesh visibility/side toggled).
+  invalidateShadows() {
+    this.renderer.shadowMap.needsUpdate = true;
+    this.requestRender();
+  }
 
   _kickLoop() {
     if (this._rafId) return;
@@ -246,6 +259,33 @@ export class Viewer3D extends EventTarget {
   }
   getFov() { return this.camera.fov; }
 
+  // Snapshot the camera for project save: FOV + position + orbit target. With an
+  // OrbitControls camera, position and target fully determine the view rotation.
+  getCameraState() {
+    const p = this.camera.position;
+    const tgt = this.controls.target;
+    const q = this.camera.quaternion;
+    return {
+      fov: this.camera.fov,
+      position: { x: p.x, y: p.y, z: p.z },
+      target: { x: tgt.x, y: tgt.y, z: tgt.z },
+      quaternion: { x: q.x, y: q.y, z: q.z, w: q.w },
+    };
+  }
+
+  // Restore a camera snapshot produced by getCameraState().
+  setCameraState(s) {
+    if (!s) return;
+    if (typeof s.fov === 'number') this.camera.fov = Math.max(10, Math.min(120, s.fov));
+    if (s.position) this.camera.position.set(s.position.x, s.position.y, s.position.z);
+    if (s.target) this.controls.target.set(s.target.x, s.target.y, s.target.z);
+    this.camera.updateProjectionMatrix();
+    this.controls.update(); // re-derive orientation from position + target
+    this.requestRender();
+    // Let the UI (FOV slider) resync to the restored value.
+    try { window.dispatchEvent(new CustomEvent('viewer-camera-changed')); } catch {}
+  }
+
   resize() {
     const w = this.container.clientWidth;
     const h = this.container.clientHeight;
@@ -290,7 +330,7 @@ export class Viewer3D extends EventTarget {
     if (this._darkMode) this._applyDarkMaterial();
 
     this.fitToObject(root);
-    this.requestRender();
+    this.invalidateShadows(); // new geometry → rebake shadows once
     this.dispatchEvent(new CustomEvent('model-loaded', { detail: { root } }));
   }
 
@@ -350,7 +390,7 @@ export class Viewer3D extends EventTarget {
   setBackfaceCulling(on) {
     this._backface = on;
     this._applyBackface();
-    this.requestRender();
+    this.invalidateShadows(); // material.side affects which faces cast shadows
   }
   _applyBackface() {
     const side = this._backface ? THREE.FrontSide : THREE.DoubleSide;
@@ -443,7 +483,7 @@ export class Viewer3D extends EventTarget {
   // ============ Visibility ============
   setObjectVisible(node, visible) {
     node.visible = !!visible;
-    this.requestRender();
+    this.invalidateShadows(); // hiding/showing a mesh changes shadow casters
   }
 
   // ============ Picking ============
@@ -462,6 +502,7 @@ export class Viewer3D extends EventTarget {
   }
 
   _handleClick(e) {
+    if (this.pickEnabled === false) return; // read-only viewer: no LED editing
     const mesh = this._pickMesh(e);
     const additive = e.shiftKey || e.ctrlKey || e.metaKey;
     if (!mesh) {
@@ -527,6 +568,7 @@ export class Viewer3D extends EventTarget {
   }
 
   _handleHover(e) {
+    if (this.pickEnabled === false) return; // read-only viewer: no hover highlight
     if (this._dragStart) return; // skip while orbiting
     const mesh = this._pickMesh(e);
     if (mesh === this._hoverMesh) return;
@@ -542,6 +584,7 @@ export class Viewer3D extends EventTarget {
     mats.forEach((m) => {
       if (m && 'emissive' in m) m.emissive.setHex(0x222266);
     });
+    this.requestRender();
   }
 
   _clearHover() {
@@ -554,6 +597,7 @@ export class Viewer3D extends EventTarget {
     });
     this._hoverMesh = null;
     this._hoverOriginalEmissive = null;
+    this.requestRender();
   }
 
   _refreshSelectionVisuals() {
@@ -594,11 +638,12 @@ export class Viewer3D extends EventTarget {
     this._rafId = 0;
     if (!this._active) return;
 
-    // OrbitControls damping needs update() called every frame to converge.
-    this.controls.update();
+    // OrbitControls.update() applies damping and returns true while the camera
+    // is still moving (active drag or residual momentum).
+    const controlsMoving = this.controls.update();
 
     const playing = this._hasPlayingVideo();
-    if (this._needsRender || playing) {
+    if (this._needsRender || controlsMoving || playing) {
       this._needsRender = false;
       const now = performance.now();
       const dt = now - this._lastFrame;
@@ -612,6 +657,10 @@ export class Viewer3D extends EventTarget {
       }
       this.renderer.render(this.scene, this.camera);
     }
-    this._kickLoop();
+    // Stay awake only while there's a reason to: a playing video, camera
+    // momentum, or a pending render. Otherwise sleep until an event (camera
+    // change, hover, LED edit, requestRender) kicks the loop again. This frees
+    // the CPU/GPU when the 3D view is idle instead of busy-rendering at 60fps.
+    if (playing || controlsMoving || this._needsRender) this._kickLoop();
   }
 }

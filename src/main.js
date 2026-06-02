@@ -30,6 +30,8 @@ const sections = new SectionsManager(ledManager, viewer, editor, undo, {
   getModelFile: () => _currentModelFile,
   loadModelFromFile: (file) => handle3DFile(file),
   loadMapledFromFile: (file) => loadMapledFile(file),
+  loadMapledFromUrl: (groupName, url, kind) => loadMapledFromUrl(groupName, url, kind),
+  getScenes: () => scenes, // SceneManager (declared below); read at save/load time
 });
 
 // 3D mapled overlay (depends on editor; construct after both exist).
@@ -162,7 +164,7 @@ async function loadMapledFile(file) {
     editor.autoFitMapled();
     videoSync.refresh();
     videoSync.play();
-    setMode('2d');
+    if (!_viewerMode) setMode('2d');
     toast(t('toast.videoLoaded', { w: video.videoWidth, h: video.videoHeight, time: formatTime(video.duration) }), 'success');
   } else if (file.type.startsWith('image/')) {
     try {
@@ -176,7 +178,7 @@ async function loadMapledFile(file) {
       editor.setMapledImage(img, file);
       editor.autoFitMapled();
       videoSync.refresh();
-      setMode('2d');
+      if (!_viewerMode) setMode('2d');
       toast(t('toast.imageLoaded', { w: img.naturalWidth, h: img.naturalHeight }), 'success');
     } catch (err) {
       toast(err.message, 'error');
@@ -184,6 +186,222 @@ async function loadMapledFile(file) {
   } else {
     toast(t('toast.unsupported'), 'warn');
   }
+}
+
+// ============ Live stream ingest (camera / WebRTC-WHEP) ============
+// Browsers can't read NDI directly; the practical route is an "NDI → virtual
+// webcam" tool (NDI Tools Virtual Input / OBS virtual cam) picked up here via
+// getUserMedia, or a low-latency WebRTC/WHEP feed (MediaMTX). Both routes funnel
+// a live <video> into the SAME per-group mapled path the local-file loader uses —
+// the 3D overlay already renders any HTMLVideoElement.
+
+// Set while showing a shared /<slug> link read-only; suppresses edit-oriented
+// side effects like auto-switching to the 2D mapping view.
+let _viewerMode = false;
+
+// Common tail: assign a ready <video> to the active group and refresh sync.
+// streamInfo ({ url, kind }) is set for re-attachable sources (stream URL / WHEP)
+// so the project remembers them; null for local capture devices.
+function applyMapledVideo(groupName, video, live, streamInfo = null) {
+  if (live) video._isLive = true;
+  editor.setActiveGroup(groupName);
+  const dd = $('#group-active');
+  if (dd) dd.value = groupName;
+  editor.setMapledImage(video, null, streamInfo); // no File → not embedded on save
+  editor.autoFitMapled();
+  videoSync.refresh();
+  if (!live) videoSync.play();
+  if (!_viewerMode) setMode('2d'); // viewer stays in 3D; the 2D view is hidden
+  toast(t('toast.streamLoaded', { w: video.videoWidth || '?', h: video.videoHeight || '?' }), 'success');
+}
+
+async function attachLiveStream(groupName, stream) {
+  const video = document.createElement('video');
+  video.srcObject = stream;
+  video.muted = true;
+  video.playsInline = true;
+  video.autoplay = true;
+  await new Promise((res, rej) => {
+    video.addEventListener('loadedmetadata', res, { once: true });
+    video.addEventListener('error', () => rej(new Error('stream error')), { once: true });
+  });
+  await video.play().catch(() => {});
+  applyMapledVideo(groupName, video, true);
+}
+
+async function loadMapledFromCamera(groupName) {
+  if (!navigator.mediaDevices?.getUserMedia) { toast(t('toast.streamUnsupported'), 'warn'); return; }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+    await attachLiveStream(groupName, stream);
+  } catch (err) {
+    if (err?.name === 'NotAllowedError') return; // user denied / cancelled
+    toast(t('toast.cameraFailed', { err: err.message || err.name }), 'error');
+  }
+}
+
+async function loadMapledFromUrl(groupName, rawUrl, kind) {
+  const url = (rawUrl || '').trim();
+  if (!url) return;
+  // WebRTC/WHEP: explicit kind, a webrtc:// scheme, or a MediaMTX-style /whep
+  // path. These are negotiated over a peer connection, not loaded as a src.
+  if (kind === 'whep' || /^webrtc:/i.test(url) || /\/whep\/?(\?|$)/i.test(url)) {
+    return loadMapledFromWhep(groupName, url.replace(/^webrtc:\/\//i, 'https://'));
+  }
+  const video = document.createElement('video');
+  video.crossOrigin = 'anonymous';
+  video.muted = true;
+  video.playsInline = true;
+  video.autoplay = true;
+  video.loop = false;
+  try {
+    const isHls = /\.m3u8(\?|$)/i.test(url);
+    const nativeHls = video.canPlayType('application/vnd.apple.mpegurl');
+    if (isHls && !nativeHls) {
+      // hls.js for browsers without native HLS (Chrome/Firefox). Lazy-loaded
+      // from CDN to keep the no-build, import-map convention of this project.
+      const Hls = (await import('https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.mjs')).default;
+      if (!Hls.isSupported()) throw new Error('HLS not supported here');
+      const hls = new Hls();
+      hls.loadSource(url);
+      hls.attachMedia(video);
+      video._hls = hls; // keep a reference so it isn't garbage-collected
+    } else {
+      video.src = url;
+    }
+    await new Promise((res, rej) => {
+      video.addEventListener('loadedmetadata', res, { once: true });
+      video.addEventListener('error', () => rej(new Error('Could not open URL')), { once: true });
+      setTimeout(() => rej(new Error('Timed out')), 15000);
+    });
+    await video.play().catch(() => {});
+    // A finite-duration URL (a plain file on a server) behaves like a normal
+    // video, so let the timeline drive it; an endless stream stays "live".
+    const live = !(isFinite(video.duration) && video.duration > 0);
+    applyMapledVideo(groupName, video, live, { url, kind: 'url' });
+  } catch (err) {
+    toast(t('toast.streamFailed', { err: err.message || err.name }), 'error');
+  }
+}
+
+// ============ WebRTC (WHEP) playback ============
+// Pull a live WebRTC track from a WHEP endpoint (e.g. MediaMTX at
+// http://host:8889/<path>/whep). WHEP is a single SDP offer/answer over HTTP:
+// POST our offer as application/sdp, set the returned answer, attach the track.
+// The resulting <video> flows through the same live-mapled path as everything
+// else, and the URL is persisted so a shared project link reconnects it.
+
+function _iceGatheringComplete(pc, timeoutMs = 2000) {
+  if (pc.iceGatheringState === 'complete') return Promise.resolve();
+  return new Promise((resolve) => {
+    const finish = () => { pc.removeEventListener('icegatheringstatechange', check); resolve(); };
+    const check = () => { if (pc.iceGatheringState === 'complete') finish(); };
+    pc.addEventListener('icegatheringstatechange', check);
+    setTimeout(finish, timeoutMs); // proceed even if a candidate stalls
+  });
+}
+
+async function connectWhep(url) {
+  const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+  pc.addTransceiver('video', { direction: 'recvonly' });
+  pc.addTransceiver('audio', { direction: 'recvonly' });
+  const stream = new MediaStream();
+  pc.addEventListener('track', (e) => stream.addTrack(e.track));
+
+  await pc.setLocalDescription(await pc.createOffer());
+  await _iceGatheringComplete(pc);
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/sdp' },
+    body: pc.localDescription.sdp,
+  });
+  if (!res.ok) throw new Error(`WHEP ${res.status}`);
+  const answer = await res.text();
+  await pc.setRemoteDescription({ type: 'answer', sdp: answer });
+  return { pc, stream };
+}
+
+async function loadMapledFromWhep(groupName, url) {
+  let pc = null;
+  try {
+    const conn = await connectWhep(url);
+    pc = conn.pc;
+    const video = document.createElement('video');
+    video._pc = pc; // kept for GC + torn down by stopLiveStream on replace
+    video.srcObject = conn.stream;
+    video.muted = true;
+    video.playsInline = true;
+    video.autoplay = true;
+    await new Promise((res, rej) => {
+      video.addEventListener('loadedmetadata', res, { once: true });
+      video.addEventListener('error', () => rej(new Error('stream error')), { once: true });
+      setTimeout(() => rej(new Error('Timed out')), 15000);
+    });
+    await video.play().catch(() => {});
+    applyMapledVideo(groupName, video, true, { url, kind: 'whep' });
+  } catch (err) {
+    if (pc) { try { pc.close(); } catch {} }
+    toast(t('toast.streamFailed', { err: err.message || err.name }), 'error');
+  }
+}
+
+// ============ Mapled source menu ============
+// Small popup anchored to a Mapled button: pick where the group's media comes
+// from. "Local file" reuses the existing picker; the others capture a live feed.
+let _mapledMenuEl = null;
+function closeMapledMenu() {
+  if (_mapledMenuEl) { _mapledMenuEl.remove(); _mapledMenuEl = null; }
+  document.removeEventListener('pointerdown', _onMapledMenuOutside, true);
+  window.removeEventListener('keydown', _onMapledMenuKey, true);
+  window.removeEventListener('resize', closeMapledMenu);
+  window.removeEventListener('scroll', closeMapledMenu, true);
+}
+function _onMapledMenuOutside(e) {
+  if (_mapledMenuEl && !_mapledMenuEl.contains(e.target)) closeMapledMenu();
+}
+function _onMapledMenuKey(e) {
+  if (e.key === 'Escape') closeMapledMenu();
+}
+function openMapledMenu(groupName, anchorEl) {
+  closeMapledMenu();
+  const items = [
+    [t('mapled.menu.file'),   () => importMapledForGroup(groupName)],
+    [t('mapled.menu.camera'), () => loadMapledFromCamera(groupName)],
+    [t('mapled.menu.whep'),   () => { const u = window.prompt(t('prompt.whepUrl')); if (u) loadMapledFromUrl(groupName, u, 'whep'); }],
+  ];
+  const menu = document.createElement('ul');
+  menu.className = 'scene-menu mapled-source-menu';
+  menu.setAttribute('role', 'menu');
+  for (const [label, fn] of items) {
+    const li = document.createElement('li');
+    li.className = 'scene-menu-item';
+    li.setAttribute('role', 'menuitem');
+    li.textContent = label;
+    li.addEventListener('click', () => { closeMapledMenu(); fn(); });
+    menu.appendChild(li);
+  }
+  document.body.appendChild(menu);
+
+  // Anchor under the button, flipped/clamped to stay on-screen.
+  const r = anchorEl.getBoundingClientRect();
+  menu.style.position = 'fixed';
+  menu.style.bottom = 'auto';
+  const mw = menu.offsetWidth, mh = menu.offsetHeight;
+  let left = Math.min(r.left, window.innerWidth - mw - 8);
+  let top = r.bottom + 4;
+  if (top + mh > window.innerHeight - 8) top = r.top - mh - 4;
+  menu.style.left = Math.max(8, left) + 'px';
+  menu.style.top = Math.max(8, top) + 'px';
+  _mapledMenuEl = menu;
+
+  // Defer listener wiring so the opening click doesn't immediately dismiss it.
+  setTimeout(() => {
+    document.addEventListener('pointerdown', _onMapledMenuOutside, true);
+    window.addEventListener('keydown', _onMapledMenuKey, true);
+    window.addEventListener('resize', closeMapledMenu);
+    window.addEventListener('scroll', closeMapledMenu, true);
+  }, 0);
 }
 
 // ============ Multi-video sync ============
@@ -200,6 +418,7 @@ class VideoSync {
       play:  $('#vid-play'),
       seek:  $('#vid-seek'),
       time:  $('#vid-time'),
+      live:  $('#vid-live'),
     };
     this._dom.play.addEventListener('click', () => this.toggle());
     this._dom.seek.addEventListener('input', () => {
@@ -239,12 +458,17 @@ class VideoSync {
       v.addEventListener('seeked',   onState); this._listeners.push([v, 'seeked', onState]);
     }
     this._renderControls();
-    if (this.isPlaying()) this._startTick();
+    if (this.isPlaying() && this._timeline().length) this._startTick();
   }
+
+  // Live streams (camera / screen / endless URL) have no seekable timeline, so
+  // they're driven separately from finite "timeline" videos.
+  _timeline() { return this.videos.filter(v => !v._isLive); }
+  _live() { return this.videos.filter(v => v._isLive); }
 
   duration() {
     let max = 0;
-    for (const v of this.videos) {
+    for (const v of this._timeline()) {
       const d = isFinite(v.duration) ? v.duration : 0;
       if (d > max) max = d;
     }
@@ -255,7 +479,7 @@ class VideoSync {
   currentTime() {
     // Use the longest unfinished video as the master clock; fall back to max.
     let master = null, maxD = -Infinity;
-    for (const v of this.videos) {
+    for (const v of this._timeline()) {
       const d = isFinite(v.duration) ? v.duration : 0;
       if (d > maxD) { maxD = d; master = v; }
     }
@@ -268,18 +492,21 @@ class VideoSync {
 
   play() {
     if (!this.videos.length) return;
-    // If every video has reached its end, rewind to 0 before playing.
-    const allEnded = this.videos.every(v => v.ended || v.currentTime >= (v.duration || 0) - 0.05);
+    const timeline = this._timeline();
+    // If every timeline video has reached its end, rewind to 0 before playing.
+    const allEnded = timeline.length > 0 &&
+      timeline.every(v => v.ended || v.currentTime >= (v.duration || 0) - 0.05);
     if (allEnded) this.seek(0);
     const t = this.currentTime();
-    for (const v of this.videos) {
+    for (const v of timeline) {
       if (t >= v.duration - 0.05) {
         try { v.pause(); } catch {}
         continue;
       }
       v.play().catch(() => {});
     }
-    this._startTick();
+    for (const v of this._live()) v.play().catch(() => {});
+    if (timeline.length) this._startTick();
   }
 
   pause() {
@@ -295,7 +522,7 @@ class VideoSync {
   seek(time) {
     const D = this.duration();
     const T = Math.max(0, Math.min(D, time));
-    for (const v of this.videos) {
+    for (const v of this._timeline()) {
       if (T <= v.duration) {
         v.currentTime = T;
       } else {
@@ -307,25 +534,35 @@ class VideoSync {
   }
 
   _renderControls() {
+    const hasTimeline = this._timeline().length > 0;
+    const hasLive = this._live().length > 0;
     const D = this.duration();
     const t = this.currentTime();
     this._dom.play.textContent = this.isPlaying() ? '⏸' : '▶';
-    this._dom.time.textContent = `${formatTime(t)} / ${formatTime(D)}`;
-    this._dom.seek.value = D > 0 ? String(Math.round((t / D) * 1000)) : '0';
+    // Seek bar + clock only make sense for finite videos; a live feed shows
+    // a LIVE badge instead (play/pause still freezes/resumes the frame).
+    this._dom.seek.classList.toggle('hidden', !hasTimeline);
+    this._dom.time.classList.toggle('hidden', !hasTimeline);
+    if (hasTimeline) {
+      this._dom.time.textContent = `${formatTime(t)} / ${formatTime(D)}`;
+      this._dom.seek.value = D > 0 ? String(Math.round((t / D) * 1000)) : '0';
+    }
+    this._dom.live?.classList.toggle('hidden', !hasLive);
   }
 
   // Auto-pause shorter videos as the longest plays past their length, and loop
   // the whole timeline back to 0 once the longest video reaches its end.
   _tick() {
     if (!this.isPlaying()) { this._raf = 0; return; }
+    const timeline = this._timeline();
     const D = this.duration();
     const t = this.currentTime();
-    if (D > 0 && t >= D - 0.05) {
-      // Loop: rewind everything and keep playing.
+    if (timeline.length && D > 0 && t >= D - 0.05) {
+      // Loop: rewind every timeline video and keep playing.
       this.seek(0);
-      for (const v of this.videos) v.play().catch(() => {});
+      for (const v of timeline) v.play().catch(() => {});
     } else {
-      for (const v of this.videos) {
+      for (const v of timeline) {
         if (t >= v.duration - 0.05 && !v.paused) {
           try { v.pause(); } catch {}
           v.currentTime = Math.max(0, v.duration - 0.01);
@@ -489,6 +726,12 @@ fovInput.addEventListener('input', (e) => {
   const v = parseFloat(e.target.value);
   viewer.setFov(v);
   fovVal.textContent = `${Math.round(v)}°`;
+});
+// Keep the FOV slider in sync when the camera is restored from a saved project.
+window.addEventListener('viewer-camera-changed', () => {
+  const f = Math.round(viewer.getFov());
+  fovInput.value = String(f);
+  fovVal.textContent = `${f}°`;
 });
 
 const overlay3dBtn = $('#toggle-overlay-3d');
@@ -698,7 +941,7 @@ function updateImport2dBtn() {
 import2dBtn.addEventListener('click', () => {
   const v = groupSelect.value;
   if (v === GROUP_ALL) return;
-  importMapledForGroup(v);
+  openMapledMenu(v, import2dBtn);
 });
 updateImport2dBtn();
 
@@ -838,11 +1081,34 @@ updateModeStatus();
 updateFreezeAllLabel();
 rebuildGroupDropdown();
 
+// Read-only viewer mode for shared links. Opening a published /<slug> shows the
+// project's 3D scene with the live feed projected onto the LEDs, with all editing
+// chrome hidden and 3D picking disabled. The owner can bypass with ?edit=1.
+function enterViewerMode() {
+  _viewerMode = true;
+  document.body.classList.add('viewer-mode');
+  viewer.pickEnabled = false;
+  setMode('3d');
+  // Make sure the mapled overlay (the live texture on the LEDs) is showing.
+  try { viewer.mapledOverlay?.setVisible?.(true); } catch {}
+  // A small "VIEW ONLY" badge next to the brand.
+  const brand = document.querySelector('.brand');
+  if (brand && !document.getElementById('viewer-badge')) {
+    const b = document.createElement('span');
+    b.id = 'viewer-badge';
+    b.className = 'viewer-badge';
+    b.textContent = t('viewer.badge');
+    brand.appendChild(b);
+  }
+}
+
 // Start auto-save. If the URL points at a published project (/<slug>), load it;
 // otherwise offer to restore the previous local session.
 sections.startAutoSave();
 const _slug = location.pathname.replace(/^\/+|\/+$/g, '');
 if (_slug && /^[a-z0-9][a-z0-9-]{0,62}$/.test(_slug)) {
+  const _editMode = new URLSearchParams(location.search).has('edit');
+  if (!_editMode) enterViewerMode();
   showLoading(t('toast.loaded'));
   sections.loadFromServer(_slug).finally(() => hideLoading());
 } else {
@@ -850,4 +1116,4 @@ if (_slug && /^[a-z0-9][a-z0-9-]{0,62}$/.test(_slug)) {
 }
 
 // Expose for debugging and for the UI's internal handlers (lock toggle uses it).
-window.__app = { ledManager, viewer, editor, ui, undo, sections, scenes, importMapledForGroup, utils: { toast } };
+window.__app = { ledManager, viewer, editor, ui, undo, sections, scenes, importMapledForGroup, openMapledMenu, utils: { toast } };
