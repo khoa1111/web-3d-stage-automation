@@ -1162,3 +1162,10 @@ dialog::backdrop { background: rgba(0,0,0,0.65); backdrop-filter: blur(4px); }
   .brand > div { display: none; }
   .brand { margin-right: 0; }
 }
+/* Even tighter: collapse the top action buttons (3D Model, Undo, Save,
+   Projects) to icon-only. Their data-i18n-title tooltips keep them labelled. */
+@media (max-width: 720px) {
+  .topbar-group .btn > span,
+  #btn-save-project > span,
+  #btn-open-project > span { display: none; }
+}
