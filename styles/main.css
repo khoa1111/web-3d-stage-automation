@@ -194,15 +194,21 @@ code {
 .topbar-video #vid-time { white-space: nowrap; color: var(--text-2); }
 .topbar-video .btn-sm { padding: 3px 9px; font-size: 12px; }
 .vid-live-badge {
-  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  display: inline-flex; align-items: center; gap: 5px;
   height: 18px; padding: 0 9px; border-radius: 999px;
-  font-size: 10px; font-weight: 700; line-height: 1;
-  /* letter-spacing adds a trailing gap after the last letter; text-indent of the
-     same amount balances it so the text reads centred in the pill. */
-  letter-spacing: 0.5px; text-indent: 0.5px;
+  font-size: 10px; font-weight: 700;
   color: #fff; background: #e03b3b; white-space: nowrap;
 }
 .vid-live-badge.hidden { display: none; }
+/* The pill centres each flex item, but the all-caps label's line box has empty
+   descender space below the glyphs, so they read ~0.5px high; nudge just the
+   label (not the dot) down to optically centre it. letter-spacing's trailing
+   gap is balanced with a matching text-indent. */
+.vid-live-label {
+  display: block; line-height: 1;
+  letter-spacing: 0.5px; text-indent: 0.5px;
+  transform: translateY(0.5px);
+}
 .vid-live-badge::before {
   content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%;
   background: #fff; animation: live-pulse 1.4s ease-in-out infinite;
@@ -1132,4 +1138,10 @@ dialog::backdrop { background: rgba(0,0,0,0.65); backdrop-filter: blur(4px); }
   :root { --sidebar-l-w: 220px; }
   .sidebar-wrap-right { display: none; }
   .brand-sub { display: none; }
+}
+/* When the topbar gets cramped, drop the title text and keep just the logo so
+   the action buttons (and the 3D scene below) get the space. */
+@media (max-width: 820px) {
+  .brand > div { display: none; }
+  .brand { margin-right: 0; }
 }
