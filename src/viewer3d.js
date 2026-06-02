@@ -77,10 +77,10 @@ export class Viewer3D extends EventTarget {
     this._kickLoop();
 
     // OrbitControls fires 'change' on every camera tweak — request one frame.
-    this.controls.addEventListener('change', () => this._needsRender = true);
+    this.controls.addEventListener('change', () => this.requestRender());
 
-    ledManager.on('selection', () => { this._refreshSelectionVisuals(); this._needsRender = true; });
-    ledManager.on('change',    () => { this._refreshSelectionVisuals(); this._needsRender = true; });
+    ledManager.on('selection', () => { this._refreshSelectionVisuals(); this.requestRender(); });
+    ledManager.on('change',    () => { this._refreshSelectionVisuals(); this.requestRender(); });
   }
 
   // Pause / resume the render loop. Called by main.js when switching to 2D.
@@ -571,6 +571,7 @@ export class Viewer3D extends EventTarget {
     mats.forEach((m) => {
       if (m && 'emissive' in m) m.emissive.setHex(0x222266);
     });
+    this.requestRender();
   }
 
   _clearHover() {
@@ -583,6 +584,7 @@ export class Viewer3D extends EventTarget {
     });
     this._hoverMesh = null;
     this._hoverOriginalEmissive = null;
+    this.requestRender();
   }
 
   _refreshSelectionVisuals() {
@@ -623,11 +625,12 @@ export class Viewer3D extends EventTarget {
     this._rafId = 0;
     if (!this._active) return;
 
-    // OrbitControls damping needs update() called every frame to converge.
-    this.controls.update();
+    // OrbitControls.update() applies damping and returns true while the camera
+    // is still moving (active drag or residual momentum).
+    const controlsMoving = this.controls.update();
 
     const playing = this._hasPlayingVideo();
-    if (this._needsRender || playing) {
+    if (this._needsRender || controlsMoving || playing) {
       this._needsRender = false;
       const now = performance.now();
       const dt = now - this._lastFrame;
@@ -641,6 +644,10 @@ export class Viewer3D extends EventTarget {
       }
       this.renderer.render(this.scene, this.camera);
     }
-    this._kickLoop();
+    // Stay awake only while there's a reason to: a playing video, camera
+    // momentum, or a pending render. Otherwise sleep until an event (camera
+    // change, hover, LED edit, requestRender) kicks the loop again. This frees
+    // the CPU/GPU when the 3D view is idle instead of busy-rendering at 60fps.
+    if (playing || controlsMoving || this._needsRender) this._kickLoop();
   }
 }

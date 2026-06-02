@@ -96,6 +96,9 @@ export class MapledOverlay3D {
 
   refresh() {
     this._restoreLedVisibility();
+    // The overlay mutates scene meshes (visibility, geometry, textures); ask the
+    // viewer for a frame so changes show even when the render loop is idle.
+    this.viewer?.requestRender?.();
 
     if (!this._enabled) {
       for (const e of this._entries.values()) e.mesh.visible = false;
