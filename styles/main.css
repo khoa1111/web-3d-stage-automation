@@ -235,7 +235,7 @@ code {
 .viewer-mode .workspace { flex: 1; }
 /* Keep only the FOV control in the 3D toolbar (camera presets, grid, overlay,
    etc. are editing affordances and stay hidden). */
-.viewer-mode .view-toolbar > :not(#cam-fov):not(#cam-fov-val):not([data-i18n="3d.fov"]) {
+.viewer-mode .view-toolbar > :not(.tool-fov) {
   display: none !important;
 }
 /* Scenes can be switched but not created in view-only mode. */
@@ -753,7 +753,7 @@ code {
 /* 3D view floating toolbar */
 .view-toolbar {
   position: absolute; top: 12px; left: 12px;
-  display: flex; gap: 3px; align-items: center; flex-wrap: nowrap;
+  display: flex; gap: 3px; align-items: center; flex-wrap: wrap;
   background: var(--bg-chrome);
   border: 1px solid var(--border);
   padding: 4px;
@@ -781,6 +781,8 @@ code {
   border-color: rgba(234,95,40,0.30);
 }
 .tool-sep { width: 1px; background: var(--border); margin: 2px 3px; }
+/* FOV control sits on its own full-width row beneath the toolbar buttons. */
+.tool-fov { flex-basis: 100%; display: flex; align-items: center; gap: 4px; }
 
 /* Top-right overlay toolbar (render toggles) */
 .view-toolbar-right {
