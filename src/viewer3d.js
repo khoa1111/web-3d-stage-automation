@@ -24,6 +24,12 @@ export class Viewer3D extends EventTarget {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // Shadows are world-space: camera orbit and video playback don't change
+    // them, only moving/added geometry and LED-mesh visibility do. Drive the
+    // (expensive 2048² PCF-soft) shadow pass manually via invalidateShadows()
+    // instead of recomputing it on every rendered frame.
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true; // bake once on first frame
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     container.appendChild(this.renderer.domElement);
 
@@ -117,6 +123,13 @@ export class Viewer3D extends EventTarget {
   }
 
   requestRender() { this._needsRender = true; this._kickLoop(); }
+
+  // Mark the shadow map dirty so it is recomputed on the next frame. Call this
+  // whenever shadow casters change (model loaded, mesh visibility/side toggled).
+  invalidateShadows() {
+    this.renderer.shadowMap.needsUpdate = true;
+    this.requestRender();
+  }
 
   _kickLoop() {
     if (this._rafId) return;
@@ -317,7 +330,7 @@ export class Viewer3D extends EventTarget {
     if (this._darkMode) this._applyDarkMaterial();
 
     this.fitToObject(root);
-    this.requestRender();
+    this.invalidateShadows(); // new geometry → rebake shadows once
     this.dispatchEvent(new CustomEvent('model-loaded', { detail: { root } }));
   }
 
@@ -377,7 +390,7 @@ export class Viewer3D extends EventTarget {
   setBackfaceCulling(on) {
     this._backface = on;
     this._applyBackface();
-    this.requestRender();
+    this.invalidateShadows(); // material.side affects which faces cast shadows
   }
   _applyBackface() {
     const side = this._backface ? THREE.FrontSide : THREE.DoubleSide;
@@ -470,7 +483,7 @@ export class Viewer3D extends EventTarget {
   // ============ Visibility ============
   setObjectVisible(node, visible) {
     node.visible = !!visible;
-    this.requestRender();
+    this.invalidateShadows(); // hiding/showing a mesh changes shadow casters
   }
 
   // ============ Picking ============
