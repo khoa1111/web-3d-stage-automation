@@ -181,6 +181,12 @@ code {
 
 .topbar-actions .spacer { flex: 1; }
 
+/* Keep the top action buttons a constant height whether they show text or
+   collapse to icon-only (the icon is shorter than the text line box). */
+.topbar-group .btn,
+#btn-save-project,
+#btn-open-project { height: 30px; }
+
 /* Video controls */
 .topbar-video {
   display: flex; align-items: center; gap: 8px;
@@ -747,7 +753,7 @@ code {
 /* 3D view floating toolbar */
 .view-toolbar {
   position: absolute; top: 12px; left: 12px;
-  display: flex; gap: 3px; align-items: center; flex-wrap: wrap;
+  display: flex; gap: 3px; align-items: center; flex-wrap: nowrap;
   background: var(--bg-chrome);
   border: 1px solid var(--border);
   padding: 4px;
