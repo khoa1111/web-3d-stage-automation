@@ -455,8 +455,9 @@ code {
 
 /* FOV range slider in the 3D toolbar — native look, themed with the accent. */
 #cam-fov {
-  width: 96px;
-  margin: 0 4px;
+  flex: 1 1 0;          /* grow to fill the FOV row so it spans the buttons' width */
+  min-width: 0;
+  margin: 0;
   vertical-align: middle;
   accent-color: var(--accent);
   cursor: pointer;
