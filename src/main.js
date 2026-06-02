@@ -31,6 +31,7 @@ const sections = new SectionsManager(ledManager, viewer, editor, undo, {
   loadModelFromFile: (file) => handle3DFile(file),
   loadMapledFromFile: (file) => loadMapledFile(file),
   loadMapledFromUrl: (groupName, url, kind) => loadMapledFromUrl(groupName, url, kind),
+  getScenes: () => scenes, // SceneManager (declared below); read at save/load time
 });
 
 // 3D mapled overlay (depends on editor; construct after both exist).

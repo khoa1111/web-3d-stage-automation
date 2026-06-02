@@ -24,7 +24,7 @@ export class SectionsManager {
     this.viewer = viewer;
     this.editor = editor;
     this.undo = undo;
-    this._hooks = hooks; // { getModelFile, loadModelFromFile, loadMapledFromFile, loadMapledFromUrl }
+    this._hooks = hooks; // { getModelFile, loadModelFromFile, loadMapledFromFile, loadMapledFromUrl, getScenes }
     this._autoTimer = null;
     this._dlgRestore = document.getElementById('dlg-restore');
     this._dlgProjects = document.getElementById('dlg-projects');
@@ -129,11 +129,11 @@ export class SectionsManager {
     }
 
     let i = 0;
-    for (const [groupName, g] of this.editor.groupsWithState()) {
-      const f = g._sourceFile;
-      if (!f) continue;
-      const key = `media-${i++}-${this._safe(groupName)}${this._ext(f.name)}`;
-      manifest.media[groupName] = { name: f.name, type: f.type || '', key };
+    for (const [si, , groupName, f] of this._eachSceneMediaFile()) {
+      const key = `media-s${si}-${i++}-${this._safe(groupName)}${this._ext(f.name)}`;
+      // Keyed by the R2 key; scene index + group name live inside the value so
+      // restore knows where each asset belongs. The Worker only adds `.url`.
+      manifest.media[key] = { scene: si, group: groupName, name: f.name, type: f.type || '', key };
       files.push({ field: `asset:${key}`, file: f });
     }
     return { files, manifest };
@@ -382,19 +382,34 @@ export class SectionsManager {
       };
     }
 
-    // Embed each group's mapled file.
-    for (const [groupName, g] of this.editor.groupsWithState()) {
-      const f = g._sourceFile;
-      if (!f) continue;
+    // Embed each scene's per-group mapled file. Keyed by a unique id; the scene
+    // index + group name travel inside the value so restore knows where to put
+    // it. The same media reused across scenes is embedded once per scene (the
+    // File objects differ per scene's element).
+    let i = 0;
+    for (const [si, , groupName, f] of this._eachSceneMediaFile()) {
       try {
-        out.media[groupName] = {
-          name: f.name,
-          type: f.type || '',
+        out.media[`m${i++}`] = {
+          scene: si, group: groupName,
+          name: f.name, type: f.type || '',
           data: await readFileAsDataURL(f),
         };
       } catch {}
     }
     return out;
+  }
+
+  // Yield [sceneIndex, scene, groupName, sourceFile] for every group across all
+  // scenes that has an embeddable local file. Falls back to the live editor map
+  // if no SceneManager is wired.
+  *_eachSceneMediaFile() {
+    const sm = this._hooks.getScenes?.();
+    const list = sm?.scenes || [{ groups: this.editor.getGroupsMap() }];
+    for (let si = 0; si < list.length; si++) {
+      for (const [groupName, g] of list[si].groups) {
+        if (g._sourceFile) yield [si, list[si], groupName, g._sourceFile];
+      }
+    }
   }
 
   // ---- Open ----
@@ -442,14 +457,10 @@ export class SectionsManager {
     // Step 2: LED layout + view state.
     this._apply(snap);
 
-    // Step 3: media (per-group images / videos), if present.
-    if (snap.assets?.media) {
-      await this._restoreMedia(snap.assets.media, snap.view?.activeGroup);
-    }
-
-    // Step 4: re-attach live streams (stream URL / WHEP). This is what makes a
-    // shared link show the feed live on the LEDs.
-    await this._restoreStreams(snap);
+    // Step 3: rebuild scenes, then per scene restore media (images / videos)
+    // and re-attach live streams (stream URL / WHEP) — the latter is what makes
+    // a shared link show the feed live on the LEDs.
+    await this._restoreScenes(snap);
 
     this.undo.clear();
     toast(t('toast.openedProject', { name: snap.name || fileName }), 'success', 5000);
@@ -518,30 +529,85 @@ export class SectionsManager {
     });
   }
 
-  async _restoreMedia(media, preferredActive) {
-    const prevActive = this.editor.activeGroup;
-    for (const [groupName, asset] of Object.entries(media)) {
-      try {
-        const blob = await (await fetch(asset.data)).blob();
-        const file = new File([blob], asset.name, { type: asset.type || '' });
-        // Switch to the target group so loadMapledFromFile writes into it.
-        this.editor.setActiveGroup(groupName);
-        await this._hooks.loadMapledFromFile?.(file);
-      } catch (e) {
-        console.warn(`Could not restore media for group "${groupName}":`, e);
-      }
+  // Normalize the assets.media map into a flat list. New projects carry the
+  // scene index + group name inside each value; legacy ones keyed by group name
+  // (scene 0) are upgraded here so both formats restore the same way.
+  _mediaEntries(media) {
+    const out = [];
+    if (!media) return out;
+    for (const [key, v] of Object.entries(media)) {
+      if (!v || !v.data) continue;
+      out.push({ scene: v.scene ?? 0, group: v.group ?? key, name: v.name, type: v.type, data: v.data });
     }
-    // Restore the saved active group if specified, else the prior one.
-    const target = preferredActive ?? prevActive;
-    if (target != null) this.editor.setActiveGroup(target);
+    return out;
   }
 
-  // Reconnect every group that saved a live stream URL/WHEP endpoint. Runs after
-  // the LED layout + placements are applied, so the feed lands on the right LEDs.
-  async _restoreStreams(snap) {
-    const groups = snap.view?.groups || {};
-    const prevActive = this.editor.activeGroup;
-    for (const [name, g] of Object.entries(groups)) {
+  // Rebuild every scene, then per scene restore its media + live streams. Works
+  // for single-scene and legacy projects too (they collapse to one scene).
+  async _restoreScenes(snap) {
+    const sm = this._hooks.getScenes?.();
+    const entries = this._mediaEntries(snap.assets?.media);
+    const sceneSnaps = Array.isArray(snap.scenes) && snap.scenes.length
+      ? snap.scenes
+      : [{ name: 'Scene 01', groups: snap.view?.groups || {} }];
+
+    if (sm) {
+      const active = Math.min(Math.max(0, snap.activeScene ?? 0), sceneSnaps.length - 1);
+      sm.setScenes(this._buildScenes(sceneSnaps), active);
+      // Restore non-active scenes first, then the active scene LAST: switching
+      // away from a scene pauses its videos, so loading the active scene last
+      // leaves its media playing.
+      const order = sceneSnaps.map((_, i) => i).filter((i) => i !== active).concat(active);
+      for (const i of order) {
+        sm.go(i, true); // make scene i the editor's active groups
+        await this._restoreGroupMedia(entries.filter((e) => e.scene === i));
+        await this._restoreGroupStreams(sceneSnaps[i].groups);
+      }
+    } else {
+      // No scene manager: restore everything into the single live group map.
+      await this._restoreGroupMedia(entries);
+      await this._restoreGroupStreams(sceneSnaps[0].groups);
+    }
+
+    if (snap.view?.activeGroup != null) this.editor.setActiveGroup(snap.view.activeGroup);
+  }
+
+  // Build scene objects (name + group-state Map, media filled in later) from the
+  // saved snapshot, ready to hand to SceneManager.setScenes().
+  _buildScenes(sceneSnaps) {
+    return sceneSnaps.map((s) => {
+      const groups = new Map();
+      for (const [name, g] of Object.entries(s.groups || {})) {
+        groups.set(name, {
+          image: null,
+          x: g.x ?? 60, y: g.y ?? 60, scale: g.scale ?? 1,
+          opacity: g.opacity ?? 0.6,
+          overlayHidden: !!g.overlayHidden,
+          flipH: !!g.flipH, flipV: !!g.flipV, rotation: g.rotation || 0,
+          _streamUrl: g.streamUrl || null, _streamKind: g.streamKind || null,
+        });
+      }
+      return { name: s.name || 'Scene', groups };
+    });
+  }
+
+  // Load embedded/served media files into the editor's CURRENT (active) groups.
+  async _restoreGroupMedia(entries) {
+    for (const e of entries) {
+      try {
+        const blob = await (await fetch(e.data)).blob();
+        const file = new File([blob], e.name || 'media', { type: e.type || '' });
+        this.editor.setActiveGroup(e.group);
+        await this._hooks.loadMapledFromFile?.(file);
+      } catch (err) {
+        console.warn(`Could not restore media for group "${e.group}":`, err);
+      }
+    }
+  }
+
+  // Reconnect live streams for the CURRENT (active) scene's groups.
+  async _restoreGroupStreams(groupsSnap) {
+    for (const [name, g] of Object.entries(groupsSnap || {})) {
       if (!g.streamUrl) continue;
       try {
         this.editor.setActiveGroup(name);
@@ -550,8 +616,6 @@ export class SectionsManager {
         console.warn(`Could not reconnect stream for group "${name}":`, e);
       }
     }
-    const target = snap.view?.activeGroup ?? prevActive;
-    if (target != null) this.editor.setActiveGroup(target);
   }
 
   // ---- Auto-save ----
@@ -610,7 +674,7 @@ export class SectionsManager {
           }
         }
         this._apply(snap);
-        await this._restoreStreams(snap);
+        await this._restoreScenes(snap);
         toast('Session restored. Reload the mapled image/video if needed.', 'success', 5000);
       });
       dlg.querySelector('#restore-no').addEventListener('click', () => dlg.close());
@@ -641,14 +705,21 @@ export class SectionsManager {
         camera: this.viewer.getCameraState?.(),
         // Per-group mapled position/scale survives even when assets aren't
         // embedded — re-loading the same media will land in the right place.
+        // Current scene only; kept so older builds still open the project.
         groups: this._captureGroups(),
       },
+      // Every scene's per-group state (the active scene is mirrored in
+      // view.groups above for backward compatibility).
+      scenes: this._captureScenes(),
+      activeScene: this._hooks.getScenes?.()?.current ?? 0,
     };
   }
 
-  _captureGroups() {
+  _captureGroups() { return this._captureGroupsFrom(this.editor.getGroupsMap()); }
+
+  _captureGroupsFrom(map) {
     const out = {};
-    for (const [name, g] of this.editor.groupsWithState()) {
+    for (const [name, g] of map) {
       out[name] = {
         x: g.x, y: g.y, scale: g.scale,
         opacity: g.opacity,
@@ -664,6 +735,14 @@ export class SectionsManager {
     return out;
   }
 
+  // Snapshot every scene (name + per-group state). The active scene's groups
+  // map IS the editor's, so scenes[i].groups is always current.
+  _captureScenes() {
+    const sm = this._hooks.getScenes?.();
+    const list = sm?.scenes || [{ name: 'Scene 01', groups: this.editor.getGroupsMap() }];
+    return list.map((s) => ({ name: s.name, groups: this._captureGroupsFrom(s.groups) }));
+  }
+
   _apply(snap) {
     if (!snap?.leds) return;
     this.ledManager.pixelPitch = snap.pixelPitch ?? 3.9;
@@ -672,7 +751,8 @@ export class SectionsManager {
       this.editor.viewScale = snap.view.scale ?? 1;
       this.editor.viewTx = snap.view.tx ?? 0;
       this.editor.viewTy = snap.view.ty ?? 0;
-      // Replay per-group placements (without media — that comes via _restoreMedia).
+      // Replay the active scene's per-group placements (media + full scene list
+      // are restored afterwards by _restoreScenes).
       const groups = snap.view.groups || {};
       for (const [name, g] of Object.entries(groups)) {
         const ent = this.editor._ensureGroup(name);

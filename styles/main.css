@@ -844,10 +844,19 @@ code {
 }
 .scene-menu.hidden { display: none; }
 .scene-menu-item {
+  display: flex; align-items: center; gap: 8px;
   padding: 6px 9px; border-radius: 5px; font-size: 12px; cursor: pointer; color: var(--text);
 }
 .scene-menu-item:hover { background: var(--sel-soft); }
 .scene-menu-item.active { background: var(--accent-soft); color: var(--accent-2); font-weight: 600; }
+.scene-menu-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.scene-remove {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; padding: 0; border-radius: 4px;
+  background: transparent; border: none; color: var(--muted); cursor: pointer;
+}
+.scene-remove:hover { background: rgba(224,59,59,0.18); color: #ff6b6b; }
+.viewer-mode .scene-remove { display: none !important; }
 
 
 /* ============ 2D Editor toolbar ============ */

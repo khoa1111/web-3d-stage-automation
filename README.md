@@ -19,6 +19,7 @@ Dự án là một trang web tĩnh, chạy hoàn toàn trên trình duyệt — 
 - **Marquee selection**: kéo chuột trên vùng trống để chọn nhiều LED bằng khung chữ nhật.
 - **Mapled hỗ trợ ảnh và video**: chế độ **Preview** chiếu video lên các tấm LED, có **Mask** để tô tối khu vực ngoài LED.
 - **Nguồn Mapled trực tiếp (Live)**: ngoài file cục bộ, nút Mapled mở menu chọn nguồn: **Camera / thiết bị thu** (dùng NDI qua "virtual webcam") và **WebRTC / WHEP** (ví dụ MediaMTX). URL WHEP được lưu trong dự án nên mở link chia sẻ sẽ tự kết nối lại để xem trực tiếp (xem mục 8).
+- **Scene (cảnh)**: mỗi scene giữ một bộ media riêng cho các nhóm LED; nút **+** tạo scene mới (sao chép scene hiện tại), menu scene có nút **×** để xoá. Khi lưu dự án, **tất cả scene** đều được lưu (kể cả media khi lưu "kèm asset").
 - **Undo Ctrl+Z / Cmd+Z** (lưu 5 bước gần nhất).
 - **Lưu / Mở dự án trong trình duyệt** (localStorage), tự động lưu phiên hiện tại để mở lại sau.
 - **Lưu nâng cao** (Ctrl/Cmd+click nút Lưu): xuất bản dự án + asset lên Cloudflare để mở qua link công khai `/<slug>`, kèm trang **Admin** quản lý & thống kê lượt xem (xem mục 7).

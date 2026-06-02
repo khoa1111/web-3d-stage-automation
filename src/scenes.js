@@ -9,7 +9,7 @@
 // edit the user makes is automatically saved to the current scene. Switching
 // scenes swaps the whole map in/out; "+" clones the current scene's media.
 
-import { Editor2D } from './editor2d.js';
+import { Editor2D, stopLiveStream } from './editor2d.js';
 
 export class SceneManager extends EventTarget {
   constructor(editor, { container, onApply } = {}) {
@@ -37,8 +37,8 @@ export class SceneManager extends EventTarget {
     this.go(this.scenes.length - 1);
   }
 
-  go(index) {
-    if (index < 0 || index >= this.scenes.length || index === this.current) {
+  go(index, force = false) {
+    if (index < 0 || index >= this.scenes.length || (!force && index === this.current)) {
       this._render();
       return;
     }
@@ -51,6 +51,36 @@ export class SceneManager extends EventTarget {
 
   prev() { if (this.current > 0) this.go(this.current - 1); }
   next() { if (this.current < this.scenes.length - 1) this.go(this.current + 1); }
+
+  // Remove a scene entirely (its media is disposed). Keeps at least one scene.
+  removeScene(index) {
+    if (this.scenes.length <= 1 || index < 0 || index >= this.scenes.length) return false;
+    this._disposeSceneMedia(this.scenes[index]);
+    this.scenes.splice(index, 1);
+    let next = this.current;
+    if (index === this.current) next = Math.max(0, index - 1);
+    else if (index < this.current) next = this.current - 1;
+    this.current = -1; // force re-apply onto the editor
+    this.go(Math.min(next, this.scenes.length - 1), true);
+    return true;
+  }
+
+  // Replace the whole scene list (used when restoring a saved project).
+  setScenes(list, activeIndex = 0) {
+    if (!Array.isArray(list) || !list.length) return;
+    this.scenes = list;
+    this.current = -1;
+    this.go(Math.min(Math.max(0, activeIndex), list.length - 1), true);
+  }
+
+  _disposeSceneMedia(scene) {
+    for (const [, g] of scene.groups) {
+      if (g.image instanceof HTMLVideoElement) {
+        try { g.image.pause(); } catch {}
+        stopLiveStream(g.image);
+      }
+    }
+  }
 
   // ---- HUD ----
   _buildHud() {
@@ -96,8 +126,30 @@ export class SceneManager extends EventTarget {
     this.scenes.forEach((s, i) => {
       const li = document.createElement('li');
       li.className = 'scene-menu-item' + (i === this.current ? ' active' : '');
-      li.textContent = s.name;
-      li.addEventListener('click', (e) => { e.stopPropagation(); this._menu.classList.add('hidden'); this.go(i); });
+
+      const name = document.createElement('span');
+      name.className = 'scene-menu-name';
+      name.textContent = s.name;
+      name.addEventListener('click', (e) => { e.stopPropagation(); this._menu.classList.add('hidden'); this.go(i); });
+      li.appendChild(name);
+
+      // Per-scene delete. Hidden when only one scene remains (and in viewer mode
+      // via CSS), since a project always keeps at least one scene.
+      if (this.scenes.length > 1) {
+        const rm = document.createElement('button');
+        rm.className = 'scene-remove';
+        rm.title = 'Remove scene';
+        rm.setAttribute('aria-label', 'Remove scene');
+        rm.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+        rm.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.removeScene(i);
+          if (this.scenes.length > 1) this._renderMenu();
+          else this._menu.classList.add('hidden');
+        });
+        li.appendChild(rm);
+      }
+
       this._menu.appendChild(li);
     });
   }
