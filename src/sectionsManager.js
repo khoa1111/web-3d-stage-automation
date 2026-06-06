@@ -585,6 +585,7 @@ export class SectionsManager {
           overlayHidden: !!g.overlayHidden,
           flipH: !!g.flipH, flipV: !!g.flipV, rotation: g.rotation || 0,
           _streamUrl: g.streamUrl || null, _streamKind: g.streamKind || null,
+          mask: null, _maskFile: null, maskInvert: !!g.maskInvert, maskEnabled: g.maskEnabled !== false,
         });
       }
       // Restore the scene's Projection layer config (texture/mask re-imported;
@@ -597,6 +598,7 @@ export class SectionsManager {
         texture: null, _sourceFile: null, _maskFile: null,
         mask: null,
         maskInvert: !!sp?.maskInvert,
+        maskEnabled: sp ? sp.maskEnabled !== false : true,
         place: {
           image: null,
           x: pl.x ?? 60, y: pl.y ?? 60, scale: pl.scale ?? 1,
@@ -744,6 +746,8 @@ export class SectionsManager {
         overlayHidden: !!g.overlayHidden,
         flipH: !!g.flipH, flipV: !!g.flipV, rotation: g.rotation || 0,
         hasMedia: !!g.image,
+        // Imported alpha-mask settings (mask bytes re-imported, like the media).
+        maskInvert: !!g.maskInvert, maskEnabled: g.maskEnabled !== false, hasMask: !!g.mask,
         // Re-attachable live source (stream URL / WHEP). No bytes to embed — the
         // shared link reconnects the feed live on open.
         streamUrl: g._streamUrl || null,
@@ -762,6 +766,7 @@ export class SectionsManager {
       enabled: !!p.enabled,
       axis: p.axis || 'auto',
       maskInvert: !!p.maskInvert,
+      maskEnabled: p.maskEnabled !== false,
       hasTexture: !!p.texture,
       hasMask: !!p.mask,
       // 2D frame placement so the projection area survives a reload.
@@ -806,6 +811,7 @@ export class SectionsManager {
         ent.flipH = !!g.flipH; ent.flipV = !!g.flipV; ent.rotation = g.rotation || 0;
         ent._streamUrl = g.streamUrl || null;
         ent._streamKind = g.streamKind || null;
+        ent.maskInvert = !!g.maskInvert; ent.maskEnabled = g.maskEnabled !== false;
       }
       if (snap.view.mapledPos) this.editor.mapled = snap.view.mapledPos;
       if (snap.view.opacity != null) this.editor.mapledOpacity = snap.view.opacity;

@@ -34,7 +34,7 @@ export function defaultProjection() {
   return {
     enabled: false, axis: 'auto',
     texture: null, _sourceFile: null,
-    mask: null, _maskFile: null, maskInvert: false,
+    mask: null, _maskFile: null, maskInvert: false, maskEnabled: true,
     // 2D placement of the projection frame (canvas world coords). The texture
     // fills this rect; the mask carves its alpha within the SAME rect. It reuses
     // the mapled placement shape ({image,x,y,scale,opacity,rotation,flip}) so the
@@ -54,6 +54,7 @@ export function cloneProjectionState(p) {
   d.enabled = !!p.enabled;
   d.axis = p.axis || 'auto';
   d.maskInvert = !!p.maskInvert;
+  d.maskEnabled = p.maskEnabled !== false;
   d._sourceFile = p._sourceFile || null;
   d._maskFile = p._maskFile || null;
   const sp = p.place || {};
@@ -148,7 +149,7 @@ export class Editor2D extends EventTarget {
   // ============ Per-group mapled accessors ============
   _ensureGroup(name) {
     if (!this._groups.has(name)) {
-      this._groups.set(name, { image: null, x: 60, y: 60, scale: 1, opacity: 0.6, overlayHidden: false, flipH: false, flipV: false, rotation: 0 });
+      this._groups.set(name, { image: null, x: 60, y: 60, scale: 1, opacity: 0.6, overlayHidden: false, flipH: false, flipV: false, rotation: 0, mask: null, _maskFile: null, maskInvert: false, maskEnabled: true });
     }
     return this._groups.get(name);
   }
@@ -181,7 +182,8 @@ export class Editor2D extends EventTarget {
   static cloneGroupsMap(src) {
     const out = new Map();
     for (const [name, s] of src.entries()) {
-      const c = { x: s.x, y: s.y, scale: s.scale, opacity: s.opacity, overlayHidden: s.overlayHidden, flipH: !!s.flipH, flipV: !!s.flipV, rotation: s.rotation || 0, _sourceFile: s._sourceFile, _streamUrl: s._streamUrl || null, _streamKind: s._streamKind || null, image: null };
+      const c = { x: s.x, y: s.y, scale: s.scale, opacity: s.opacity, overlayHidden: s.overlayHidden, flipH: !!s.flipH, flipV: !!s.flipV, rotation: s.rotation || 0, _sourceFile: s._sourceFile, _streamUrl: s._streamUrl || null, _streamKind: s._streamKind || null, image: null, mask: null, _maskFile: s._maskFile || null, maskInvert: !!s.maskInvert, maskEnabled: s.maskEnabled !== false };
+      if (s.mask && s.mask.src) { const mi = new Image(); mi.src = s.mask.src; c.mask = mi; }
       if (s.image && s.image.src) {
         if (s.image instanceof HTMLVideoElement) {
           const v = document.createElement('video');
@@ -401,14 +403,63 @@ export class Editor2D extends EventTarget {
     this._syncProjectionVideo();
     this._emitProjectionChanged();
   }
-  setProjectionMask(img, sourceFile = null) {
-    this._projection.mask = img || null;
-    this._projection._maskFile = sourceFile || null;
+  setProjectionOpacity(v) {
+    this._projection.place.opacity = clamp(+v, 0, 1);
+    this.render();
     this._emitProjectionChanged();
   }
-  toggleProjectionInvert() {
-    this._projection.maskInvert = !this._projection.maskInvert;
-    this._emitProjectionChanged();
+
+  // ============ Mask (shared: projection OR active group) ============
+  // The current mask target: the projection layer when projection is on,
+  // otherwise the active group's mapled. Returns null for "All".
+  _maskTarget() {
+    if (this._projection?.enabled) return this._projection;
+    if (this.activeGroup === GROUP_ALL) return null;
+    return this._ensureGroup(this._activeKey());
+  }
+  _emitMaskChanged() {
+    if (this._projection?.enabled) this._emitProjectionChanged();
+    else this._emitMapledChanged();
+  }
+  // Import the alpha mask for the current target (projection or group). Enabling
+  // it by default so the imported mask takes effect immediately.
+  setMaskImage(img, sourceFile = null) {
+    const tgt = this._maskTarget();
+    if (!tgt) return false;
+    tgt.mask = img || null;
+    tgt._maskFile = sourceFile || null;
+    tgt.maskEnabled = true;
+    this.render();
+    this._emitMaskChanged();
+    return true;
+  }
+  toggleMaskInvert() {
+    const tgt = this._maskTarget();
+    if (!tgt) return;
+    tgt.maskInvert = !tgt.maskInvert;
+    this.render();
+    this._emitMaskChanged();
+  }
+  // The "Mask" toggle: applies the imported mask AND the legacy LED-preview
+  // darkening, so one button governs masking.
+  setMaskApplied(on) {
+    this._maskOutside = !!on;
+    const tgt = this._maskTarget();
+    if (tgt) tgt.maskEnabled = !!on;
+    this.render();
+    this._emitMaskChanged();
+  }
+  // Mask state of the current target, for syncing the toolbar. With no imported
+  // mask the "Mask" toggle reflects the legacy LED-preview darkening; with one it
+  // reflects whether that mask is applied.
+  getMaskState() {
+    const tgt = this._maskTarget();
+    const hasMask = !!tgt?.mask;
+    return {
+      hasMask,
+      maskInvert: !!tgt?.maskInvert,
+      maskEnabled: hasMask ? (tgt.maskEnabled !== false) : this._maskOutside,
+    };
   }
 
   // The "mapled" gesture target: the projection frame when projection is on,

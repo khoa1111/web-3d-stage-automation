@@ -46,6 +46,7 @@ const FRAG = /* glsl */ `
   uniform sampler2D uMask;
   uniform float uHasMask;
   uniform float uMaskInvert;
+  uniform float uOpacity;
   varying vec2 vUv;
   void main() {
     // Outside the projection frame → no light hits the surface.
@@ -53,11 +54,12 @@ const FRAG = /* glsl */ `
     float m = 1.0;
     if (uHasMask > 0.5) {
       m = texture2D(uMask, vUv).a;
-      if (uMaskInvert > 0.5) m = 1.0 - m;
+      // Default sense: alpha 0 = visible, alpha 1 = hidden. Invert flips it.
+      if (uMaskInvert < 0.5) m = 1.0 - m;
     }
     if (m < 0.01) discard;
     vec4 col = texture2D(uTex, vUv);
-    gl_FragColor = vec4(col.rgb, col.a * m);
+    gl_FragColor = vec4(col.rgb, col.a * m * uOpacity);
   }
 `;
 
@@ -76,6 +78,7 @@ export class ProjectionOverlay3D {
         uMask:       { value: null },
         uHasMask:    { value: 0 },
         uMaskInvert: { value: 0 },
+        uOpacity:    { value: 1 },
         uU:          { value: new THREE.Vector3(1, 0, 0) },
         uV:          { value: new THREE.Vector3(0, 1, 0) },
         uPpm:        { value: 100 },
@@ -157,6 +160,7 @@ export class ProjectionOverlay3D {
     u.uHalf.value.set(Math.max(w / 2, 1e-3), Math.max(h / 2, 1e-3));
     u.uRot.value = place.rotation || 0;
     u.uFlip.value.set(place.flipH ? 1 : 0, place.flipV ? 1 : 0);
+    u.uOpacity.value = place.opacity == null ? 1 : place.opacity;
   }
 
   _naturalSize(src) {
@@ -236,7 +240,7 @@ export class ProjectionOverlay3D {
       this._maskKey = mask;
       this.material.uniforms.uMask.value = this._maskTex;
     }
-    this.material.uniforms.uHasMask.value = this._maskTex ? 1 : 0;
+    this.material.uniforms.uHasMask.value = (this._maskTex && p.maskEnabled !== false) ? 1 : 0;
   }
 
   dispose() {

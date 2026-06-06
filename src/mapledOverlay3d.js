@@ -42,6 +42,9 @@ const FRAG = /* glsl */ `
   precision mediump float;
   uniform sampler2D uSrc;
   uniform sampler2D uMask;
+  uniform sampler2D uImgMask;  // optional imported alpha mask, aligned to the image
+  uniform float uHasImgMask;
+  uniform float uImgMaskInvert;
   uniform vec2 uFlip;          // 0 = normal, 1 = flipped (per axis)
   uniform float uRot;          // mapled rotation (radians)
   varying vec2 vUv;
@@ -58,7 +61,13 @@ const FRAG = /* glsl */ `
     p.x = mix(p.x, 1.0 - p.x, uFlip.x);
     p.y = mix(p.y, 1.0 - p.y, uFlip.y);
     vec4 col = texture2D(uSrc, p);
-    gl_FragColor = vec4(col.rgb, col.a * a);
+    // Imported alpha mask (aligned to the image): default sense alpha 0 = visible.
+    float gm = 1.0;
+    if (uHasImgMask > 0.5) {
+      gm = texture2D(uImgMask, p).a;
+      if (uImgMaskInvert < 0.5) gm = 1.0 - gm;
+    }
+    gl_FragColor = vec4(col.rgb, col.a * a * gm);
   }
 `;
 
@@ -128,6 +137,7 @@ export class MapledOverlay3D {
       const entry = this._ensureEntry(groupName);
       this._updateSourceTexture(entry, cur.image);
       this._redrawMask(entry, cur, sz, leds);
+      this._updateImgMask(entry, cur);
       this._applyFlip(entry, cur);
 
       const m = entry.mesh;
@@ -201,6 +211,9 @@ export class MapledOverlay3D {
       uniforms: {
         uSrc:  { value: null },
         uMask: { value: maskTex },
+        uImgMask: { value: null },
+        uHasImgMask: { value: 0 },
+        uImgMaskInvert: { value: 0 },
         uFlip: { value: new THREE.Vector2(0, 0) },
         uRot:  { value: 0 },
       },
@@ -217,7 +230,7 @@ export class MapledOverlay3D {
     mesh.renderOrder = 1000;
     this.group.add(mesh);
 
-    entry = { mesh, material, srcTex: null, maskCanvas, maskCtx, maskTex, srcKey: null, geomKind: 'plane' };
+    entry = { mesh, material, srcTex: null, maskCanvas, maskCtx, maskTex, srcKey: null, geomKind: 'plane', imgMaskTex: null, imgMaskKey: null };
     this._entries.set(groupName, entry);
     return entry;
   }
@@ -339,6 +352,28 @@ export class MapledOverlay3D {
     entry.material.uniforms.uRot.value = cur.rotation || 0;
   }
 
+  // Optional per-group imported alpha mask (carves the mapled image, aligned to
+  // it). Same default sense as projection: alpha 0 = visible, 1 = hidden.
+  _updateImgMask(entry, cur) {
+    const mask = cur.mask || null;
+    entry.material.uniforms.uImgMaskInvert.value = cur.maskInvert ? 1 : 0;
+    if (entry.imgMaskKey !== mask) {
+      if (entry.imgMaskTex) { entry.imgMaskTex.dispose(); entry.imgMaskTex = null; }
+      if (mask instanceof HTMLImageElement) {
+        const t = new THREE.Texture(mask);
+        t.colorSpace = THREE.NoColorSpace;
+        t.generateMipmaps = false;
+        t.minFilter = THREE.LinearFilter;
+        t.magFilter = THREE.LinearFilter;
+        t.needsUpdate = true;
+        entry.imgMaskTex = t;
+      }
+      entry.imgMaskKey = mask;
+      entry.material.uniforms.uImgMask.value = entry.imgMaskTex;
+    }
+    entry.material.uniforms.uHasImgMask.value = (entry.imgMaskTex && cur.maskEnabled !== false) ? 1 : 0;
+  }
+
   // ---------- Placement (unchanged math) ----------
 
   _computeGroupPlacement(leds, cur, sz) {
@@ -439,6 +474,7 @@ export class MapledOverlay3D {
         e.srcTex.dispose();
       }
       e.maskTex?.dispose?.();
+      e.imgMaskTex?.dispose?.();
     }
     this._entries.clear();
     this.scene.remove(this.group);

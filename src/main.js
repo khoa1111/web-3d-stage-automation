@@ -810,7 +810,13 @@ function doFlip(axis) {
 $('#flip-h').addEventListener('click', () => doFlip('h'));
 $('#flip-v').addEventListener('click', () => doFlip('v'));
 
-$('#mapled-opacity').addEventListener('input', (e) => editor.setMapledOpacity(+e.target.value / 100));
+const mapledOpacityInput = $('#mapled-opacity');
+mapledOpacityInput.addEventListener('input', (e) => {
+  const v = +e.target.value / 100;
+  // The same slider adjusts the projection texture opacity when projection is on.
+  if (editor.getProjectionEnabled?.()) editor.setProjectionOpacity(v);
+  else editor.setMapledOpacity(v);
+});
 $('#auto-arrange').addEventListener('click', () => {
   if (!ledManager.list().length) { toast(t('toast.noLeds'), 'warn'); return; }
   undo.pushSnapshot('auto-arrange');
@@ -883,25 +889,57 @@ previewBtn.addEventListener('click', () => {
   previewBtn.classList.toggle('active', on);
   editor.setRenderMode(on ? 'preview' : 'setup');
 });
+// The "Mask" toggle governs masking: the imported alpha mask AND the legacy
+// LED-preview darkening, for whichever target is active (projection or group).
 maskBtn.addEventListener('click', () => {
   const on = !maskBtn.classList.contains('active');
-  maskBtn.classList.toggle('active', on);
-  editor.setMaskOutside(on);
+  editor.setMaskApplied(on);
+  syncMaskUI();
 });
+
+// ============ Mask controls (shared: projection OR active group) ============
+// Import Mask / Invert apply to the projection layer when Projection is on,
+// otherwise to the active LED group's mapled. Available with no LEDs selected.
+const importMaskBtn = $('#import-mask');
+const invertMaskBtn = $('#invert-mask');
+const maskFileInput = $('#mask-file');
+
+function syncMaskUI() {
+  const m = editor.getMaskState?.() || { hasMask: false, maskInvert: false, maskEnabled: false };
+  invertMaskBtn.classList.toggle('active', !!m.maskInvert);
+  importMaskBtn.classList.toggle('active', !!m.hasMask);
+  maskBtn.classList.toggle('active', !!m.maskEnabled);
+}
+
+importMaskBtn.addEventListener('click', () => maskFileInput.click());
+maskFileInput.addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (!file) return;
+  try {
+    const url = await readFileAsDataURL(file);
+    const img = new Image();
+    await new Promise((res, rej) => { img.onload = res; img.onerror = () => rej(new Error('mask')); img.src = url; });
+    img._sourceFile = file;
+    if (!editor.setMaskImage(img, file)) { toast(t('toast.projOnlyGroup'), 'warn'); return; }
+    syncMaskUI();
+    toast(t('toast.projMaskLoaded'), 'success');
+  } catch {
+    toast(t('toast.unsupported'), 'error');
+  }
+});
+invertMaskBtn.addEventListener('click', () => { editor.toggleMaskInvert(); syncMaskUI(); });
 
 // ============ Projection mapping ("Projection" shape) ============
 // "Projection" is a standalone, per-scene layer — NOT a per-LED-group property.
-// Selecting it in the Shape dropdown turns the layer on; its own Import Texture
-// / Import Mask buttons work with zero LEDs selected. The texture is cast
-// orthographically onto the WHOLE 3D model, carved out by the alpha mask.
+// Selecting it in the Shape dropdown turns the layer on; its Import Texture
+// button works with zero LEDs selected. The texture is cast orthographically
+// onto the WHOLE 3D model, carved out by the shared alpha mask.
 const shapeModeSel  = $('#shape-mode');
 const projectionGrp = $('#projection-group');
 const projAxisSel   = $('#proj-axis');
-const projInvertBtn = $('#proj-invert-mask');
 const projTexBtn    = $('#proj-import-texture');
-const projMaskBtn   = $('#proj-import-mask');
 const projTexFile   = $('#proj-texture-file');
-const projMaskFile  = $('#proj-mask-file');
 
 // Reflect the projection layer back into the toolbar controls.
 function syncProjectionUI() {
@@ -912,10 +950,10 @@ function syncProjectionUI() {
   projectionGrp.hidden = !isProj;
   if (p) {
     projAxisSel.value = p.axis || 'auto';
-    projInvertBtn.classList.toggle('active', !!p.maskInvert);
     projTexBtn.classList.toggle('active', !!p.texture);
-    projMaskBtn.classList.toggle('active', !!p.mask);
+    if (isProj && p.place) mapledOpacityInput.value = String(Math.round((p.place.opacity ?? 0.85) * 100));
   }
+  syncMaskUI();
 }
 
 shapeModeSel.addEventListener('change', () => {
@@ -932,7 +970,6 @@ shapeModeSel.addEventListener('change', () => {
 });
 
 projAxisSel.addEventListener('change', () => { editor.setProjectionAxis(projAxisSel.value); refreshProjectionGuide(); });
-projInvertBtn.addEventListener('click', () => { editor.toggleProjectionInvert(); syncProjectionUI(); });
 
 // ---- Projection guide: world→canvas transform + projected model wireframe ----
 // Shared by the 2D editor (draws the wireframe + lets the user place the frame)
@@ -1024,25 +1061,6 @@ projTexFile.addEventListener('change', async (e) => {
   videoSync.refresh();
   if (el instanceof HTMLVideoElement) videoSync.play();
   toast(t('toast.projTextureLoaded'), 'success');
-});
-
-// Import the alpha mask (PNG) that carves out the visible projection area.
-projMaskBtn.addEventListener('click', () => projMaskFile.click());
-projMaskFile.addEventListener('change', async (e) => {
-  const file = e.target.files?.[0];
-  e.target.value = '';
-  if (!file) return;
-  try {
-    const url = await readFileAsDataURL(file);
-    const img = new Image();
-    await new Promise((res, rej) => { img.onload = res; img.onerror = () => rej(new Error('mask')); img.src = url; });
-    img._sourceFile = file;
-    editor.setProjectionMask(img, file);
-    syncProjectionUI();
-    toast(t('toast.projMaskLoaded'), 'success');
-  } catch {
-    toast(t('toast.unsupported'), 'error');
-  }
 });
 
 // Load a File into a ready <img>/<video> element (image or video).
@@ -1184,7 +1202,7 @@ ledManager.addEventListener('change', () => {
 ledManager.addEventListener('selection', () => {
   // Keep "Group selected" button enabled state in sync (UI also handles it).
 });
-editor.addEventListener('group-changed', () => { videoSync.refresh(); updateImport2dBtn(); });
+editor.addEventListener('group-changed', () => { videoSync.refresh(); updateImport2dBtn(); syncMaskUI(); });
 editor.addEventListener('mapled-changed', () => videoSync.refresh());
 
 // ============ Save / Open project ============
