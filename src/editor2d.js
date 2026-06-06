@@ -20,23 +20,42 @@ const ROT_HANDLE_OFFSET = 22;
 // drawn. Internally tracked as a special activeGroup value.
 export const GROUP_ALL = '__all__';
 
-// Default per-group "Projection" mapping config. When enabled the group's image
-// (or video) is projected orthographically onto the whole 3D model — the visible
-// area is carved out by an imported alpha mask instead of the LED rectangles.
+// The "Projection" layer — ONE per scene, independent of LED groups. When
+// enabled its texture (image/video) is projected orthographically onto the whole
+// 3D model; the visible area is carved out by an imported alpha mask. Decoupled
+// from LED selection so it works even with no LEDs grouped.
 //   axis: 'auto' | 'x' | 'y' | 'z'  — 'auto' = perpendicular to the model's
 //          widest bounding-box face (i.e. through its thinnest dimension).
 //   dir : +1 | -1                   — which side of the model to project from.
+//   texture: HTMLImageElement | HTMLVideoElement | null  — projected media.
 //   mask: HTMLImageElement | null   — PNG alpha mask (white/opaque = visible).
 //   maskInvert: boolean             — invert the mask's alpha.
 export function defaultProjection() {
-  return { enabled: false, axis: 'auto', dir: 1, mask: null, maskInvert: false };
+  return { enabled: false, axis: 'auto', dir: 1, texture: null, _sourceFile: null, _maskFile: null, mask: null, maskInvert: false };
 }
 
-// Shallow copy of a projection config (mask element is re-pointed by the caller).
-export function cloneProjection(p) {
+// Clone a projection layer for a new scene: media elements are recreated from
+// the same source URL so each scene owns independent <img>/<video> elements.
+export function cloneProjectionState(p) {
   const d = defaultProjection();
   if (!p) return d;
-  return { enabled: !!p.enabled, axis: p.axis || 'auto', dir: p.dir < 0 ? -1 : 1, mask: p.mask || null, maskInvert: !!p.maskInvert };
+  d.enabled = !!p.enabled;
+  d.axis = p.axis || 'auto';
+  d.dir = p.dir < 0 ? -1 : 1;
+  d.maskInvert = !!p.maskInvert;
+  d._sourceFile = p._sourceFile || null;
+  d._maskFile = p._maskFile || null;
+  if (p.texture && p.texture.src) {
+    if (p.texture instanceof HTMLVideoElement) {
+      const v = document.createElement('video');
+      v.src = p.texture.src; v.loop = true; v.muted = true; v.playsInline = true; v.crossOrigin = 'anonymous';
+      d.texture = v;
+    } else {
+      const img = new Image(); img.src = p.texture.src; d.texture = img;
+    }
+  }
+  if (p.mask && p.mask.src) { const mi = new Image(); mi.src = p.mask.src; d.mask = mi; }
+  return d;
 }
 
 // Live streams (camera / screen share / WebRTC) back a <video> via srcObject
@@ -71,6 +90,9 @@ export class Editor2D extends EventTarget {
     /** @type {Map<string, { image: any, x:number, y:number, scale:number, opacity:number }>} */
     this._groups = new Map();
     this.activeGroup = '';
+
+    // The active scene's single Projection layer (decoupled from LED groups).
+    this._projection = defaultProjection();
 
     this._video = null;
     this._rafHandle = 0;
@@ -108,11 +130,9 @@ export class Editor2D extends EventTarget {
   // ============ Per-group mapled accessors ============
   _ensureGroup(name) {
     if (!this._groups.has(name)) {
-      this._groups.set(name, { image: null, x: 60, y: 60, scale: 1, opacity: 0.6, overlayHidden: false, flipH: false, flipV: false, rotation: 0, projection: defaultProjection() });
+      this._groups.set(name, { image: null, x: 60, y: 60, scale: 1, opacity: 0.6, overlayHidden: false, flipH: false, flipV: false, rotation: 0 });
     }
-    const g = this._groups.get(name);
-    if (!g.projection) g.projection = defaultProjection();
-    return g;
+    return this._groups.get(name);
   }
 
   // Iterate (groupName, state) pairs for every group that has any state.
@@ -143,14 +163,7 @@ export class Editor2D extends EventTarget {
   static cloneGroupsMap(src) {
     const out = new Map();
     for (const [name, s] of src.entries()) {
-      const c = { x: s.x, y: s.y, scale: s.scale, opacity: s.opacity, overlayHidden: s.overlayHidden, flipH: !!s.flipH, flipV: !!s.flipV, rotation: s.rotation || 0, _sourceFile: s._sourceFile, _streamUrl: s._streamUrl || null, _streamKind: s._streamKind || null, image: null, projection: cloneProjection(s.projection) };
-      // The alpha mask is a plain <img>; recreate it from the same source so each
-      // scene owns an independent element (mirrors how the texture is cloned).
-      if (c.projection && s.projection?.mask?.src) {
-        const mi = new Image();
-        mi.src = s.projection.mask.src;
-        c.projection.mask = mi;
-      }
+      const c = { x: s.x, y: s.y, scale: s.scale, opacity: s.opacity, overlayHidden: s.overlayHidden, flipH: !!s.flipH, flipV: !!s.flipV, rotation: s.rotation || 0, _sourceFile: s._sourceFile, _streamUrl: s._streamUrl || null, _streamKind: s._streamKind || null, image: null };
       if (s.image && s.image.src) {
         if (s.image instanceof HTMLVideoElement) {
           const v = document.createElement('video');
@@ -310,50 +323,77 @@ export class Editor2D extends EventTarget {
     this._emitMapledChanged();
   }
 
-  // ============ Projection mapping (per-group) ============
-  // Read the active group's projection config (defaults applied). Returns null
-  // when "All" is active (projection always targets a specific group).
-  getProjection(name) {
-    const key = name == null ? this._activeKey() : (name === GROUP_ALL ? null : String(name));
-    if (key == null) return null;
-    return this._ensureGroup(key).projection;
+  // ============ Projection mapping (per-scene layer) ============
+  // The active scene's single Projection layer. Always available — projection
+  // is decoupled from LED groups, so no selection/grouping is required.
+  getProjection() { return this._projection; }
+  getProjectionEnabled() { return !!this._projection.enabled; }
+
+  // Swap the whole projection layer (scene change / project restore). The passed
+  // object becomes the live layer by reference, mirroring setGroupsMap().
+  getProjectionState() { return this._projection; }
+  setProjectionState(p) {
+    const prev = this._projection;
+    if (prev?.texture instanceof HTMLVideoElement && prev.texture !== p?.texture && !prev.texture.paused) {
+      try { prev.texture.pause(); } catch {}
+    }
+    this._projection = p || defaultProjection();
+    this._syncProjectionVideo();
+    this._emitProjectionChanged();
   }
 
   _emitProjectionChanged() {
-    this.dispatchEvent(new CustomEvent('projection-changed', { detail: { group: this._activeKey() } }));
+    this.dispatchEvent(new CustomEvent('projection-changed', {}));
+  }
+
+  // Play the projection texture when it's a video (it loops, independent of the
+  // group-video sync which is keyed by active group).
+  _syncProjectionVideo() {
+    const tex = this._projection?.texture;
+    if (this._projection?.enabled && tex instanceof HTMLVideoElement) {
+      tex.loop = true; tex.muted = true;
+      const play = () => { try { tex.play(); } catch {} };
+      if (tex.readyState >= 2) play();
+      else tex.addEventListener('loadeddata', play, { once: true });
+    }
   }
 
   setProjectionEnabled(on) {
-    if (this.activeGroup === GROUP_ALL) return false;
-    const g = this._ensureGroup(this._activeKey());
-    g.projection.enabled = !!on;
+    this._projection.enabled = !!on;
+    this._syncProjectionVideo();
+    if (!on && this._projection.texture instanceof HTMLVideoElement) {
+      try { this._projection.texture.pause(); } catch {}
+    }
     this._emitProjectionChanged();
     return true;
   }
-  getProjectionEnabled(name) { return !!this.getProjection(name)?.enabled; }
 
   setProjectionAxis(axis) {
-    const p = this.getProjection();
-    if (!p) return;
-    p.axis = ['auto', 'x', 'y', 'z'].includes(axis) ? axis : 'auto';
+    this._projection.axis = ['auto', 'x', 'y', 'z'].includes(axis) ? axis : 'auto';
     this._emitProjectionChanged();
   }
   toggleProjectionDir() {
-    const p = this.getProjection();
-    if (!p) return;
-    p.dir = p.dir < 0 ? 1 : -1;
+    this._projection.dir = this._projection.dir < 0 ? 1 : -1;
     this._emitProjectionChanged();
   }
-  setProjectionMask(img) {
-    const p = this.getProjection();
-    if (!p) return;
-    p.mask = img || null;
+  setProjectionTexture(src, sourceFile = null) {
+    const prev = this._projection.texture;
+    if (prev instanceof HTMLVideoElement && prev !== src) {
+      try { prev.pause(); } catch {}
+      stopLiveStream(prev);
+    }
+    this._projection.texture = src || null;
+    this._projection._sourceFile = sourceFile || null;
+    this._syncProjectionVideo();
+    this._emitProjectionChanged();
+  }
+  setProjectionMask(img, sourceFile = null) {
+    this._projection.mask = img || null;
+    this._projection._maskFile = sourceFile || null;
     this._emitProjectionChanged();
   }
   toggleProjectionInvert() {
-    const p = this.getProjection();
-    if (!p) return;
-    p.maskInvert = !p.maskInvert;
+    this._projection.maskInvert = !this._projection.maskInvert;
     this._emitProjectionChanged();
   }
   setGridSize(v) { this.gridSize = Math.max(1, +v || 50); this.render(); }

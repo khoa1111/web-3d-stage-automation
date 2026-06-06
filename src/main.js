@@ -880,44 +880,41 @@ maskBtn.addEventListener('click', () => {
 });
 
 // ============ Projection mapping ("Projection" shape) ============
-// Selecting "Projection" in the Shape dropdown switches the active group into
-// orthographic projection mode: its imported Image/Video is cast onto the WHOLE
-// 3D model, carved out by an imported alpha mask. The dropdown reflects the
-// active group's mode and the controls only show in that mode.
+// "Projection" is a standalone, per-scene layer — NOT a per-LED-group property.
+// Selecting it in the Shape dropdown turns the layer on; its own Import Texture
+// / Import Mask buttons work with zero LEDs selected. The texture is cast
+// orthographically onto the WHOLE 3D model, carved out by the alpha mask.
 const shapeModeSel  = $('#shape-mode');
 const projectionGrp = $('#projection-group');
 const projAxisSel   = $('#proj-axis');
 const projDirBtn    = $('#proj-dir');
 const projInvertBtn = $('#proj-invert-mask');
+const projTexBtn    = $('#proj-import-texture');
+const projMaskBtn   = $('#proj-import-mask');
+const projTexFile   = $('#proj-texture-file');
 const projMaskFile  = $('#proj-mask-file');
 
-// Reflect the active group's projection config back into the toolbar controls.
+// Reflect the projection layer back into the toolbar controls.
 function syncProjectionUI() {
   const p = editor.getProjection?.();
   const isProj = !!p?.enabled;
-  if (isProj) shapeModeSel.value = 'projection';
-  else if (shapeModeSel.value === 'projection') shapeModeSel.value = 'auto';
+  if (isProj && shapeModeSel.value !== 'projection') shapeModeSel.value = 'projection';
+  else if (!isProj && shapeModeSel.value === 'projection') shapeModeSel.value = 'auto';
   projectionGrp.hidden = !isProj;
   if (p) {
     projAxisSel.value = p.axis || 'auto';
     projInvertBtn.classList.toggle('active', !!p.maskInvert);
+    projTexBtn.classList.toggle('active', !!p.texture);
+    projMaskBtn.classList.toggle('active', !!p.mask);
   }
 }
 
 shapeModeSel.addEventListener('change', () => {
   if (shapeModeSel.value === 'projection') {
-    if (editor.activeGroup === GROUP_ALL) {
-      toast(t('toast.projOnlyGroup'), 'warn');
-      shapeModeSel.value = 'auto';
-      return;
-    }
-    undo.pushSnapshot('projection-on');
     editor.setProjectionEnabled(true);
     if (!viewer.modelRoot) toast(t('toast.projNoModel'), 'warn');
-    else toast(t('toast.projEnabled'), 'info');
+    else if (!editor.getProjection().texture) toast(t('toast.projEnabled'), 'info');
   } else if (editor.getProjectionEnabled?.()) {
-    // Leaving projection mode for the active group.
-    undo.pushSnapshot('projection-off');
     editor.setProjectionEnabled(false);
   }
   syncProjectionUI();
@@ -925,11 +922,22 @@ shapeModeSel.addEventListener('change', () => {
 
 projAxisSel.addEventListener('change', () => editor.setProjectionAxis(projAxisSel.value));
 projDirBtn.addEventListener('click', () => editor.toggleProjectionDir());
-projInvertBtn.addEventListener('click', () => {
-  editor.toggleProjectionInvert();
-  syncProjectionUI();
+projInvertBtn.addEventListener('click', () => { editor.toggleProjectionInvert(); syncProjectionUI(); });
+
+// Import the projected texture (image or video) — independent of LED groups.
+projTexBtn.addEventListener('click', () => projTexFile.click());
+projTexFile.addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (!file) return;
+  const el = await loadMediaElement(file);
+  if (!el) { toast(t('toast.unsupported'), 'error'); return; }
+  editor.setProjectionTexture(el, file);
+  toast(t('toast.projTextureLoaded'), 'success');
 });
-$('#proj-import-mask').addEventListener('click', () => projMaskFile.click());
+
+// Import the alpha mask (PNG) that carves out the visible projection area.
+projMaskBtn.addEventListener('click', () => projMaskFile.click());
 projMaskFile.addEventListener('change', async (e) => {
   const file = e.target.files?.[0];
   e.target.value = '';
@@ -939,15 +947,42 @@ projMaskFile.addEventListener('change', async (e) => {
     const img = new Image();
     await new Promise((res, rej) => { img.onload = res; img.onerror = () => rej(new Error('mask')); img.src = url; });
     img._sourceFile = file;
-    editor.setProjectionMask(img);
+    editor.setProjectionMask(img, file);
+    syncProjectionUI();
     toast(t('toast.projMaskLoaded'), 'success');
   } catch {
     toast(t('toast.unsupported'), 'error');
   }
 });
 
-// Keep the projection toolbar in sync when the active group changes.
-editor.addEventListener('group-changed', syncProjectionUI);
+// Load a File into a ready <img>/<video> element (image or video).
+async function loadMediaElement(file) {
+  if (file.type.startsWith('video/') || /\.(mp4|webm|mov|m4v|ogv)$/i.test(file.name)) {
+    const url = URL.createObjectURL(file);
+    _mapledObjectUrls.push(url);
+    const video = document.createElement('video');
+    video.src = url; video.loop = true; video.muted = true; video.playsInline = true; video.crossOrigin = 'anonymous';
+    try {
+      await new Promise((res, rej) => {
+        video.addEventListener('loadeddata', res, { once: true });
+        video.addEventListener('error', () => rej(new Error('video')), { once: true });
+      });
+    } catch { return null; }
+    return video;
+  }
+  if (file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name)) {
+    try {
+      const url = await readFileAsDataURL(file);
+      const img = new Image();
+      await new Promise((res, rej) => { img.onload = res; img.onerror = () => rej(new Error('img')); img.src = url; });
+      return img;
+    } catch { return null; }
+  }
+  return null;
+}
+
+// Keep the projection toolbar in sync when the layer changes (edits, scene swap).
+editor.addEventListener('projection-changed', syncProjectionUI);
 syncProjectionUI();
 
 // Undo button (top bar).

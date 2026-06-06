@@ -223,8 +223,12 @@
             <button id="mapled-fit" class="tool-btn" data-i18n-title="toolbar.fitMapled.title" data-i18n="toolbar.fitMapled">Fit mapled</button>
             <button id="reset-2d"     class="tool-btn btn-ghost" data-i18n="toolbar.reset">Reset</button>
           </div>
-          <!-- Projection mapping controls — shown only when Shape = Projection. -->
+          <!-- Projection mapping controls — shown only when Shape = Projection.
+               Self-contained: imports texture + mask directly, no LED group needed. -->
           <div class="tool-group" id="projection-group" hidden>
+            <button id="proj-import-texture" class="tool-btn tool-btn-primary" data-i18n-title="toolbar.proj.texture.title" data-i18n="toolbar.proj.texture" title="Import Image / Video to project">Import Texture</button>
+            <button id="proj-import-mask" class="tool-btn" data-i18n-title="toolbar.proj.mask.title" data-i18n="toolbar.proj.mask" title="Import alpha mask (PNG)">Import Mask</button>
+            <button id="proj-invert-mask" class="tool-btn" data-i18n-title="toolbar.proj.invert.title" data-i18n="toolbar.proj.invert" title="Invert mask alpha">Invert</button>
             <label class="tool-label" data-i18n="toolbar.proj.axis">Axis</label>
             <select id="proj-axis" data-i18n-title="toolbar.proj.axis.title" title="Projection axis">
               <option value="auto" data-i18n="toolbar.proj.axis.auto">Auto</option>
@@ -233,8 +237,7 @@
               <option value="z">Z</option>
             </select>
             <button id="proj-dir" class="tool-btn" data-i18n-title="toolbar.proj.dir.title" data-i18n="toolbar.proj.dir" title="Flip projection direction">Flip dir</button>
-            <button id="proj-import-mask" class="tool-btn" data-i18n-title="toolbar.proj.mask.title" data-i18n="toolbar.proj.mask" title="Import alpha mask (PNG)">Import Mask</button>
-            <button id="proj-invert-mask" class="tool-btn" data-i18n-title="toolbar.proj.invert.title" data-i18n="toolbar.proj.invert" title="Invert mask alpha">Invert</button>
+            <input type="file" id="proj-texture-file" accept="image/*,video/*" hidden />
             <input type="file" id="proj-mask-file" accept="image/png,image/*" hidden />
           </div>
           <div class="tool-group" id="preview-group">

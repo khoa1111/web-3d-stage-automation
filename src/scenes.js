@@ -9,7 +9,7 @@
 // edit the user makes is automatically saved to the current scene. Switching
 // scenes swaps the whole map in/out; "+" clones the current scene's media.
 
-import { Editor2D, stopLiveStream } from './editor2d.js';
+import { Editor2D, stopLiveStream, cloneProjectionState } from './editor2d.js';
 
 export class SceneManager extends EventTarget {
   constructor(editor, { container, onApply } = {}) {
@@ -18,8 +18,8 @@ export class SceneManager extends EventTarget {
     this.onApply = onApply || (() => {});
     this.container = container || document.getElementById('view-3d');
 
-    /** @type {Array<{ name: string, groups: Map }>} */
-    this.scenes = [{ name: 'Scene 01', groups: editor.getGroupsMap() }];
+    /** @type {Array<{ name: string, groups: Map, projection: object }>} */
+    this.scenes = [{ name: 'Scene 01', groups: editor.getGroupsMap(), projection: editor.getProjectionState() }];
     this.current = 0;
 
     this._buildHud();
@@ -32,8 +32,9 @@ export class SceneManager extends EventTarget {
   addScene() {
     // Clone the current scene's media so the new scene starts as a copy.
     const groups = Editor2D.cloneGroupsMap(this.editor.getGroupsMap());
+    const projection = cloneProjectionState(this.editor.getProjectionState());
     const name = `Scene ${String(this.scenes.length + 1).padStart(2, '0')}`;
-    this.scenes.push({ name, groups });
+    this.scenes.push({ name, groups, projection });
     this.go(this.scenes.length - 1);
   }
 
@@ -44,6 +45,7 @@ export class SceneManager extends EventTarget {
     }
     this.current = index;
     this.editor.setGroupsMap(this.scenes[index].groups);
+    this.editor.setProjectionState(this.scenes[index].projection);
     this._render();
     this.onApply(this.scenes[index]);
     this.dispatchEvent(new CustomEvent('scene-changed', { detail: { index, scene: this.scenes[index] } }));
@@ -79,6 +81,11 @@ export class SceneManager extends EventTarget {
         try { g.image.pause(); } catch {}
         stopLiveStream(g.image);
       }
+    }
+    const tex = scene.projection?.texture;
+    if (tex instanceof HTMLVideoElement) {
+      try { tex.pause(); } catch {}
+      stopLiveStream(tex);
     }
   }
 

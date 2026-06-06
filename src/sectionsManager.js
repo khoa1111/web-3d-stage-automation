@@ -585,16 +585,19 @@ export class SectionsManager {
           overlayHidden: !!g.overlayHidden,
           flipH: !!g.flipH, flipV: !!g.flipV, rotation: g.rotation || 0,
           _streamUrl: g.streamUrl || null, _streamKind: g.streamKind || null,
-          projection: g.projection ? {
-            enabled: !!g.projection.enabled,
-            axis: g.projection.axis || 'auto',
-            dir: g.projection.dir < 0 ? -1 : 1,
-            mask: null,
-            maskInvert: !!g.projection.maskInvert,
-          } : { enabled: false, axis: 'auto', dir: 1, mask: null, maskInvert: false },
         });
       }
-      return { name: s.name || 'Scene', groups };
+      // Restore the scene's Projection layer config (texture/mask re-imported).
+      const sp = s.projection;
+      const projection = {
+        enabled: !!sp?.enabled,
+        axis: sp?.axis || 'auto',
+        dir: sp && sp.dir < 0 ? -1 : 1,
+        texture: null, _sourceFile: null, _maskFile: null,
+        mask: null,
+        maskInvert: !!sp?.maskInvert,
+      };
+      return { name: s.name || 'Scene', groups, projection };
     });
   }
 
@@ -733,16 +736,6 @@ export class SectionsManager {
         overlayHidden: !!g.overlayHidden,
         flipH: !!g.flipH, flipV: !!g.flipV, rotation: g.rotation || 0,
         hasMedia: !!g.image,
-        // Projection ("Projection" shape) config. The mask image — like the
-        // texture — isn't embedded in the lean project; only its presence and
-        // the projection settings are remembered.
-        projection: g.projection ? {
-          enabled: !!g.projection.enabled,
-          axis: g.projection.axis || 'auto',
-          dir: g.projection.dir < 0 ? -1 : 1,
-          maskInvert: !!g.projection.maskInvert,
-          hasMask: !!g.projection.mask,
-        } : undefined,
         // Re-attachable live source (stream URL / WHEP). No bytes to embed — the
         // shared link reconnects the feed live on open.
         streamUrl: g._streamUrl || null,
@@ -752,12 +745,31 @@ export class SectionsManager {
     return out;
   }
 
-  // Snapshot every scene (name + per-group state). The active scene's groups
-  // map IS the editor's, so scenes[i].groups is always current.
+  // Serialise a scene's single Projection layer. Like other media, the texture
+  // and mask bytes aren't embedded in the lean project — only the settings and
+  // a "has media" flag are remembered (the user re-imports the files).
+  _captureProjection(p) {
+    if (!p) return null;
+    return {
+      enabled: !!p.enabled,
+      axis: p.axis || 'auto',
+      dir: p.dir < 0 ? -1 : 1,
+      maskInvert: !!p.maskInvert,
+      hasTexture: !!p.texture,
+      hasMask: !!p.mask,
+    };
+  }
+
+  // Snapshot every scene (name + per-group state + projection). The active
+  // scene's groups map IS the editor's, so scenes[i] is always current.
   _captureScenes() {
     const sm = this._hooks.getScenes?.();
-    const list = sm?.scenes || [{ name: 'Scene 01', groups: this.editor.getGroupsMap() }];
-    return list.map((s) => ({ name: s.name, groups: this._captureGroupsFrom(s.groups) }));
+    const list = sm?.scenes || [{ name: 'Scene 01', groups: this.editor.getGroupsMap(), projection: this.editor.getProjectionState() }];
+    return list.map((s) => ({
+      name: s.name,
+      groups: this._captureGroupsFrom(s.groups),
+      projection: this._captureProjection(s.projection),
+    }));
   }
 
   _apply(snap) {
@@ -781,15 +793,6 @@ export class SectionsManager {
         ent.flipH = !!g.flipH; ent.flipV = !!g.flipV; ent.rotation = g.rotation || 0;
         ent._streamUrl = g.streamUrl || null;
         ent._streamKind = g.streamKind || null;
-        if (g.projection) {
-          ent.projection = {
-            enabled: !!g.projection.enabled,
-            axis: g.projection.axis || 'auto',
-            dir: g.projection.dir < 0 ? -1 : 1,
-            mask: ent.projection?.mask || null,
-            maskInvert: !!g.projection.maskInvert,
-          };
-        }
       }
       if (snap.view.mapledPos) this.editor.mapled = snap.view.mapledPos;
       if (snap.view.opacity != null) this.editor.mapledOpacity = snap.view.opacity;
