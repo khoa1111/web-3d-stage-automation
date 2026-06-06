@@ -585,6 +585,13 @@ export class SectionsManager {
           overlayHidden: !!g.overlayHidden,
           flipH: !!g.flipH, flipV: !!g.flipV, rotation: g.rotation || 0,
           _streamUrl: g.streamUrl || null, _streamKind: g.streamKind || null,
+          projection: g.projection ? {
+            enabled: !!g.projection.enabled,
+            axis: g.projection.axis || 'auto',
+            dir: g.projection.dir < 0 ? -1 : 1,
+            mask: null,
+            maskInvert: !!g.projection.maskInvert,
+          } : { enabled: false, axis: 'auto', dir: 1, mask: null, maskInvert: false },
         });
       }
       return { name: s.name || 'Scene', groups };
@@ -726,6 +733,16 @@ export class SectionsManager {
         overlayHidden: !!g.overlayHidden,
         flipH: !!g.flipH, flipV: !!g.flipV, rotation: g.rotation || 0,
         hasMedia: !!g.image,
+        // Projection ("Projection" shape) config. The mask image — like the
+        // texture — isn't embedded in the lean project; only its presence and
+        // the projection settings are remembered.
+        projection: g.projection ? {
+          enabled: !!g.projection.enabled,
+          axis: g.projection.axis || 'auto',
+          dir: g.projection.dir < 0 ? -1 : 1,
+          maskInvert: !!g.projection.maskInvert,
+          hasMask: !!g.projection.mask,
+        } : undefined,
         // Re-attachable live source (stream URL / WHEP). No bytes to embed — the
         // shared link reconnects the feed live on open.
         streamUrl: g._streamUrl || null,
@@ -764,6 +781,15 @@ export class SectionsManager {
         ent.flipH = !!g.flipH; ent.flipV = !!g.flipV; ent.rotation = g.rotation || 0;
         ent._streamUrl = g.streamUrl || null;
         ent._streamKind = g.streamKind || null;
+        if (g.projection) {
+          ent.projection = {
+            enabled: !!g.projection.enabled,
+            axis: g.projection.axis || 'auto',
+            dir: g.projection.dir < 0 ? -1 : 1,
+            mask: ent.projection?.mask || null,
+            maskInvert: !!g.projection.maskInvert,
+          };
+        }
       }
       if (snap.view.mapledPos) this.editor.mapled = snap.view.mapledPos;
       if (snap.view.opacity != null) this.editor.mapledOpacity = snap.view.opacity;

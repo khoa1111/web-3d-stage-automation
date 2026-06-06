@@ -804,7 +804,10 @@ $('#mapled-opacity').addEventListener('input', (e) => editor.setMapledOpacity(+e
 $('#auto-arrange').addEventListener('click', () => {
   if (!ledManager.list().length) { toast(t('toast.noLeds'), 'warn'); return; }
   undo.pushSnapshot('auto-arrange');
-  const shape = $('#shape-mode')?.value || 'auto';
+  // "projection" isn't a 2D-unwrap shape; fall back to auto detection for the
+  // panel layout (the projection itself is rendered in 3D, not unwrapped).
+  const sel = $('#shape-mode')?.value || 'auto';
+  const shape = sel === 'projection' ? 'auto' : sel;
   const report = ledManager.autoAlignShapes(120, shape);
   // After re-positioning every LED, the previously fitted mapled is almost
   // certainly off the new layout — re-fit so the "Mask" preview and the 3D
@@ -875,6 +878,77 @@ maskBtn.addEventListener('click', () => {
   maskBtn.classList.toggle('active', on);
   editor.setMaskOutside(on);
 });
+
+// ============ Projection mapping ("Projection" shape) ============
+// Selecting "Projection" in the Shape dropdown switches the active group into
+// orthographic projection mode: its imported Image/Video is cast onto the WHOLE
+// 3D model, carved out by an imported alpha mask. The dropdown reflects the
+// active group's mode and the controls only show in that mode.
+const shapeModeSel  = $('#shape-mode');
+const projectionGrp = $('#projection-group');
+const projAxisSel   = $('#proj-axis');
+const projDirBtn    = $('#proj-dir');
+const projInvertBtn = $('#proj-invert-mask');
+const projMaskFile  = $('#proj-mask-file');
+
+// Reflect the active group's projection config back into the toolbar controls.
+function syncProjectionUI() {
+  const p = editor.getProjection?.();
+  const isProj = !!p?.enabled;
+  if (isProj) shapeModeSel.value = 'projection';
+  else if (shapeModeSel.value === 'projection') shapeModeSel.value = 'auto';
+  projectionGrp.hidden = !isProj;
+  if (p) {
+    projAxisSel.value = p.axis || 'auto';
+    projInvertBtn.classList.toggle('active', !!p.maskInvert);
+  }
+}
+
+shapeModeSel.addEventListener('change', () => {
+  if (shapeModeSel.value === 'projection') {
+    if (editor.activeGroup === GROUP_ALL) {
+      toast(t('toast.projOnlyGroup'), 'warn');
+      shapeModeSel.value = 'auto';
+      return;
+    }
+    undo.pushSnapshot('projection-on');
+    editor.setProjectionEnabled(true);
+    if (!viewer.modelRoot) toast(t('toast.projNoModel'), 'warn');
+    else toast(t('toast.projEnabled'), 'info');
+  } else if (editor.getProjectionEnabled?.()) {
+    // Leaving projection mode for the active group.
+    undo.pushSnapshot('projection-off');
+    editor.setProjectionEnabled(false);
+  }
+  syncProjectionUI();
+});
+
+projAxisSel.addEventListener('change', () => editor.setProjectionAxis(projAxisSel.value));
+projDirBtn.addEventListener('click', () => editor.toggleProjectionDir());
+projInvertBtn.addEventListener('click', () => {
+  editor.toggleProjectionInvert();
+  syncProjectionUI();
+});
+$('#proj-import-mask').addEventListener('click', () => projMaskFile.click());
+projMaskFile.addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (!file) return;
+  try {
+    const url = await readFileAsDataURL(file);
+    const img = new Image();
+    await new Promise((res, rej) => { img.onload = res; img.onerror = () => rej(new Error('mask')); img.src = url; });
+    img._sourceFile = file;
+    editor.setProjectionMask(img);
+    toast(t('toast.projMaskLoaded'), 'success');
+  } catch {
+    toast(t('toast.unsupported'), 'error');
+  }
+});
+
+// Keep the projection toolbar in sync when the active group changes.
+editor.addEventListener('group-changed', syncProjectionUI);
+syncProjectionUI();
 
 // Undo button (top bar).
 $('#btn-undo').addEventListener('click', () => undo.undo());

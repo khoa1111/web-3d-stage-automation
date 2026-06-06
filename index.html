@@ -217,10 +217,25 @@
               <option value="cylinder" data-i18n="toolbar.shape.cylinder">Cylinder</option>
               <option value="dome" data-i18n="toolbar.shape.dome">Dome</option>
               <option value="freeform" data-i18n="toolbar.shape.freeform">Freeform</option>
+              <option value="projection" data-i18n="toolbar.shape.projection">Projection</option>
             </select>
             <button id="auto-arrange" class="tool-btn" data-i18n-title="toolbar.autoAlign.title" data-i18n="toolbar.autoAlign">Auto-align</button>
             <button id="mapled-fit" class="tool-btn" data-i18n-title="toolbar.fitMapled.title" data-i18n="toolbar.fitMapled">Fit mapled</button>
             <button id="reset-2d"     class="tool-btn btn-ghost" data-i18n="toolbar.reset">Reset</button>
+          </div>
+          <!-- Projection mapping controls — shown only when Shape = Projection. -->
+          <div class="tool-group" id="projection-group" hidden>
+            <label class="tool-label" data-i18n="toolbar.proj.axis">Axis</label>
+            <select id="proj-axis" data-i18n-title="toolbar.proj.axis.title" title="Projection axis">
+              <option value="auto" data-i18n="toolbar.proj.axis.auto">Auto</option>
+              <option value="x">X</option>
+              <option value="y">Y</option>
+              <option value="z">Z</option>
+            </select>
+            <button id="proj-dir" class="tool-btn" data-i18n-title="toolbar.proj.dir.title" data-i18n="toolbar.proj.dir" title="Flip projection direction">Flip dir</button>
+            <button id="proj-import-mask" class="tool-btn" data-i18n-title="toolbar.proj.mask.title" data-i18n="toolbar.proj.mask" title="Import alpha mask (PNG)">Import Mask</button>
+            <button id="proj-invert-mask" class="tool-btn" data-i18n-title="toolbar.proj.invert.title" data-i18n="toolbar.proj.invert" title="Invert mask alpha">Invert</button>
+            <input type="file" id="proj-mask-file" accept="image/png,image/*" hidden />
           </div>
           <div class="tool-group" id="preview-group">
             <label class="tool-label" data-i18n="toolbar.opacity">Opacity</label>

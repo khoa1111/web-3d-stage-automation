@@ -889,6 +889,7 @@ code {
   border-right: 1px solid var(--border);
 }
 .tool-group:last-child { border-right: none; }
+.tool-group[hidden] { display: none; }
 .tool-label {
   font-family: var(--font-micro);
   font-size: 10.5px; color: var(--muted);

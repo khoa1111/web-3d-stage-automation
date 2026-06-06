@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { MapledOverlay3D } from './mapledOverlay3d.js';
+import { ProjectionOverlay3D } from './projectionOverlay3d.js';
 
 export class Viewer3D extends EventTarget {
   constructor(container, ledManager) {
@@ -11,6 +12,8 @@ export class Viewer3D extends EventTarget {
     this.ledManager = ledManager;
     /** @type {MapledOverlay3D|null} */
     this.mapledOverlay = null;
+    /** @type {ProjectionOverlay3D|null} */
+    this.projectionOverlay = null;
 
     // Scene & camera.
     this.scene = new THREE.Scene();
@@ -141,6 +144,8 @@ export class Viewer3D extends EventTarget {
   attachEditor(editor) {
     if (this.mapledOverlay) this.mapledOverlay.dispose();
     this.mapledOverlay = new MapledOverlay3D(this.scene, this.ledManager, editor, this);
+    if (this.projectionOverlay) this.projectionOverlay.dispose();
+    this.projectionOverlay = new ProjectionOverlay3D(this.scene, this.ledManager, editor, this);
   }
 
   _setupLights() {

@@ -20,6 +20,25 @@ const ROT_HANDLE_OFFSET = 22;
 // drawn. Internally tracked as a special activeGroup value.
 export const GROUP_ALL = '__all__';
 
+// Default per-group "Projection" mapping config. When enabled the group's image
+// (or video) is projected orthographically onto the whole 3D model — the visible
+// area is carved out by an imported alpha mask instead of the LED rectangles.
+//   axis: 'auto' | 'x' | 'y' | 'z'  — 'auto' = perpendicular to the model's
+//          widest bounding-box face (i.e. through its thinnest dimension).
+//   dir : +1 | -1                   — which side of the model to project from.
+//   mask: HTMLImageElement | null   — PNG alpha mask (white/opaque = visible).
+//   maskInvert: boolean             — invert the mask's alpha.
+export function defaultProjection() {
+  return { enabled: false, axis: 'auto', dir: 1, mask: null, maskInvert: false };
+}
+
+// Shallow copy of a projection config (mask element is re-pointed by the caller).
+export function cloneProjection(p) {
+  const d = defaultProjection();
+  if (!p) return d;
+  return { enabled: !!p.enabled, axis: p.axis || 'auto', dir: p.dir < 0 ? -1 : 1, mask: p.mask || null, maskInvert: !!p.maskInvert };
+}
+
 // Live streams (camera / screen share / WebRTC) back a <video> via srcObject
 // rather than src. When such a video is dropped or replaced we must stop its
 // MediaStream tracks (otherwise the capture device stays live) and tear down any
@@ -89,9 +108,11 @@ export class Editor2D extends EventTarget {
   // ============ Per-group mapled accessors ============
   _ensureGroup(name) {
     if (!this._groups.has(name)) {
-      this._groups.set(name, { image: null, x: 60, y: 60, scale: 1, opacity: 0.6, overlayHidden: false, flipH: false, flipV: false, rotation: 0 });
+      this._groups.set(name, { image: null, x: 60, y: 60, scale: 1, opacity: 0.6, overlayHidden: false, flipH: false, flipV: false, rotation: 0, projection: defaultProjection() });
     }
-    return this._groups.get(name);
+    const g = this._groups.get(name);
+    if (!g.projection) g.projection = defaultProjection();
+    return g;
   }
 
   // Iterate (groupName, state) pairs for every group that has any state.
@@ -122,7 +143,14 @@ export class Editor2D extends EventTarget {
   static cloneGroupsMap(src) {
     const out = new Map();
     for (const [name, s] of src.entries()) {
-      const c = { x: s.x, y: s.y, scale: s.scale, opacity: s.opacity, overlayHidden: s.overlayHidden, flipH: !!s.flipH, flipV: !!s.flipV, rotation: s.rotation || 0, _sourceFile: s._sourceFile, _streamUrl: s._streamUrl || null, _streamKind: s._streamKind || null, image: null };
+      const c = { x: s.x, y: s.y, scale: s.scale, opacity: s.opacity, overlayHidden: s.overlayHidden, flipH: !!s.flipH, flipV: !!s.flipV, rotation: s.rotation || 0, _sourceFile: s._sourceFile, _streamUrl: s._streamUrl || null, _streamKind: s._streamKind || null, image: null, projection: cloneProjection(s.projection) };
+      // The alpha mask is a plain <img>; recreate it from the same source so each
+      // scene owns an independent element (mirrors how the texture is cloned).
+      if (c.projection && s.projection?.mask?.src) {
+        const mi = new Image();
+        mi.src = s.projection.mask.src;
+        c.projection.mask = mi;
+      }
       if (s.image && s.image.src) {
         if (s.image instanceof HTMLVideoElement) {
           const v = document.createElement('video');
@@ -280,6 +308,53 @@ export class Editor2D extends EventTarget {
   setMapledOpacity(v) {
     this.mapledOpacity = v;
     this._emitMapledChanged();
+  }
+
+  // ============ Projection mapping (per-group) ============
+  // Read the active group's projection config (defaults applied). Returns null
+  // when "All" is active (projection always targets a specific group).
+  getProjection(name) {
+    const key = name == null ? this._activeKey() : (name === GROUP_ALL ? null : String(name));
+    if (key == null) return null;
+    return this._ensureGroup(key).projection;
+  }
+
+  _emitProjectionChanged() {
+    this.dispatchEvent(new CustomEvent('projection-changed', { detail: { group: this._activeKey() } }));
+  }
+
+  setProjectionEnabled(on) {
+    if (this.activeGroup === GROUP_ALL) return false;
+    const g = this._ensureGroup(this._activeKey());
+    g.projection.enabled = !!on;
+    this._emitProjectionChanged();
+    return true;
+  }
+  getProjectionEnabled(name) { return !!this.getProjection(name)?.enabled; }
+
+  setProjectionAxis(axis) {
+    const p = this.getProjection();
+    if (!p) return;
+    p.axis = ['auto', 'x', 'y', 'z'].includes(axis) ? axis : 'auto';
+    this._emitProjectionChanged();
+  }
+  toggleProjectionDir() {
+    const p = this.getProjection();
+    if (!p) return;
+    p.dir = p.dir < 0 ? 1 : -1;
+    this._emitProjectionChanged();
+  }
+  setProjectionMask(img) {
+    const p = this.getProjection();
+    if (!p) return;
+    p.mask = img || null;
+    this._emitProjectionChanged();
+  }
+  toggleProjectionInvert() {
+    const p = this.getProjection();
+    if (!p) return;
+    p.maskInvert = !p.maskInvert;
+    this._emitProjectionChanged();
   }
   setGridSize(v) { this.gridSize = Math.max(1, +v || 50); this.render(); }
   setSnap(on) { this.snapToGrid = !!on; }

@@ -118,6 +118,9 @@ export class MapledOverlay3D {
     for (const [groupName, leds] of buckets) {
       const cur = this.editor._groups?.get(groupName);
       if (!cur || !cur.image || cur.overlayHidden) continue;
+      // Projection-mode groups are cast onto the whole model by
+      // ProjectionOverlay3D, not mapped per-panel here.
+      if (cur.projection?.enabled) continue;
 
       const sz = this._mapledSize(cur.image);
       if (!sz.w || !sz.h) continue;

@@ -18,6 +18,7 @@ Dự án là một trang web tĩnh, chạy hoàn toàn trên trình duyệt — 
 - **2D Mapping editor** trên canvas: drag, resize 8 hướng, xoay, snap-to-grid.
 - **Marquee selection**: kéo chuột trên vùng trống để chọn nhiều LED bằng khung chữ nhật.
 - **Mapled hỗ trợ ảnh và video**: chế độ **Preview** chiếu video lên các tấm LED, có **Mask** để tô tối khu vực ngoài LED.
+- **Kiểu "Projection" (chiếu song song)**: ngoài 5 kiểu unwrap LED (Phẳng / Cong / Trụ / Vòm / Tự do) + Tự động, có thêm kiểu **Projection** trong ô **Shape**. Khi bật cho một nhóm: hệ thống tự chọn **trục chiếu** (mặc định vuông góc với mặt rộng nhất của mô hình, có thể đổi trục X/Y/Z và đảo chiều), nhập **file mask PNG (có alpha, kèm nút Invert)** để giới hạn vùng hiển thị, rồi nhập **ảnh/video** làm texture. Toàn bộ pixel được **chiếu song song lên cả mô hình 3D** trong vùng mask. Đổi texture mới sẽ **tự giữ nguyên cấu hình chiếu** đang có.
 - **Nguồn Mapled trực tiếp (Live)**: ngoài file cục bộ, nút Mapled mở menu chọn nguồn: **Camera / thiết bị thu** (dùng NDI qua "virtual webcam") và **WebRTC / WHEP** (ví dụ MediaMTX). URL WHEP được lưu trong dự án nên mở link chia sẻ sẽ tự kết nối lại để xem trực tiếp (xem mục 8).
 - **Scene (cảnh)**: mỗi scene giữ một bộ media riêng cho các nhóm LED; nút **+** tạo scene mới (sao chép scene hiện tại), menu scene có nút **×** để xoá. Khi lưu dự án, **tất cả scene** đều được lưu (kể cả media khi lưu "kèm asset").
 - **Undo Ctrl+Z / Cmd+Z** (lưu 5 bước gần nhất).
