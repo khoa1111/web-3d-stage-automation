@@ -587,15 +587,23 @@ export class SectionsManager {
           _streamUrl: g.streamUrl || null, _streamKind: g.streamKind || null,
         });
       }
-      // Restore the scene's Projection layer config (texture/mask re-imported).
+      // Restore the scene's Projection layer config (texture/mask re-imported;
+      // frame placement and settings are remembered).
       const sp = s.projection;
+      const pl = sp?.place || {};
       const projection = {
         enabled: !!sp?.enabled,
         axis: sp?.axis || 'auto',
-        dir: sp && sp.dir < 0 ? -1 : 1,
         texture: null, _sourceFile: null, _maskFile: null,
         mask: null,
         maskInvert: !!sp?.maskInvert,
+        place: {
+          image: null,
+          x: pl.x ?? 60, y: pl.y ?? 60, scale: pl.scale ?? 1,
+          opacity: pl.opacity ?? 0.85, rotation: pl.rotation || 0,
+          flipH: !!pl.flipH, flipV: !!pl.flipV,
+        },
+        _guide: null, _segments: null, _footprint: null,
       };
       return { name: s.name || 'Scene', groups, projection };
     });
@@ -753,10 +761,15 @@ export class SectionsManager {
     return {
       enabled: !!p.enabled,
       axis: p.axis || 'auto',
-      dir: p.dir < 0 ? -1 : 1,
       maskInvert: !!p.maskInvert,
       hasTexture: !!p.texture,
       hasMask: !!p.mask,
+      // 2D frame placement so the projection area survives a reload.
+      place: p.place ? {
+        x: p.place.x, y: p.place.y, scale: p.place.scale,
+        opacity: p.place.opacity, rotation: p.place.rotation || 0,
+        flipH: !!p.place.flipH, flipV: !!p.place.flipV,
+      } : null,
     };
   }
 

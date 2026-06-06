@@ -31,7 +31,19 @@ export const GROUP_ALL = '__all__';
 //   mask: HTMLImageElement | null   — PNG alpha mask (white/opaque = visible).
 //   maskInvert: boolean             — invert the mask's alpha.
 export function defaultProjection() {
-  return { enabled: false, axis: 'auto', dir: 1, texture: null, _sourceFile: null, _maskFile: null, mask: null, maskInvert: false };
+  return {
+    enabled: false, axis: 'auto',
+    texture: null, _sourceFile: null,
+    mask: null, _maskFile: null, maskInvert: false,
+    // 2D placement of the projection frame (canvas world coords). The texture
+    // fills this rect; the mask carves its alpha within the SAME rect. It reuses
+    // the mapled placement shape ({image,x,y,scale,opacity,rotation,flip}) so the
+    // 2D editor's existing drag / scale / flip / rotate code applies unchanged.
+    place: { image: null, x: 60, y: 60, scale: 1, opacity: 0.85, rotation: 0, flipH: false, flipV: false },
+    // Transient world→canvas guide + projected model wireframe; recomputed from
+    // the model (never serialized).
+    _guide: null, _segments: null, _footprint: null,
+  };
 }
 
 // Clone a projection layer for a new scene: media elements are recreated from
@@ -41,17 +53,23 @@ export function cloneProjectionState(p) {
   if (!p) return d;
   d.enabled = !!p.enabled;
   d.axis = p.axis || 'auto';
-  d.dir = p.dir < 0 ? -1 : 1;
   d.maskInvert = !!p.maskInvert;
   d._sourceFile = p._sourceFile || null;
   d._maskFile = p._maskFile || null;
+  const sp = p.place || {};
+  d.place = {
+    image: null,
+    x: sp.x ?? 60, y: sp.y ?? 60, scale: sp.scale ?? 1,
+    opacity: sp.opacity ?? 0.85, rotation: sp.rotation || 0,
+    flipH: !!sp.flipH, flipV: !!sp.flipV,
+  };
   if (p.texture && p.texture.src) {
     if (p.texture instanceof HTMLVideoElement) {
       const v = document.createElement('video');
       v.src = p.texture.src; v.loop = true; v.muted = true; v.playsInline = true; v.crossOrigin = 'anonymous';
-      d.texture = v;
+      d.texture = v; d.place.image = v;
     } else {
-      const img = new Image(); img.src = p.texture.src; d.texture = img;
+      const img = new Image(); img.src = p.texture.src; d.texture = img; d.place.image = img;
     }
   }
   if (p.mask && p.mask.src) { const mi = new Image(); mi.src = p.mask.src; d.mask = mi; }
@@ -346,16 +364,12 @@ export class Editor2D extends EventTarget {
     this.dispatchEvent(new CustomEvent('projection-changed', {}));
   }
 
-  // Play the projection texture when it's a video (it loops, independent of the
-  // group-video sync which is keyed by active group).
+  // Configure the projection texture video. Playback itself is driven by the
+  // shared video controls (VideoSync), the same as LED group videos — so we only
+  // set loop/muted here and never call play() directly.
   _syncProjectionVideo() {
     const tex = this._projection?.texture;
-    if (this._projection?.enabled && tex instanceof HTMLVideoElement) {
-      tex.loop = true; tex.muted = true;
-      const play = () => { try { tex.play(); } catch {} };
-      if (tex.readyState >= 2) play();
-      else tex.addEventListener('loadeddata', play, { once: true });
-    }
+    if (tex instanceof HTMLVideoElement) { tex.loop = true; tex.muted = true; }
   }
 
   setProjectionEnabled(on) {
@@ -372,10 +386,6 @@ export class Editor2D extends EventTarget {
     this._projection.axis = ['auto', 'x', 'y', 'z'].includes(axis) ? axis : 'auto';
     this._emitProjectionChanged();
   }
-  toggleProjectionDir() {
-    this._projection.dir = this._projection.dir < 0 ? 1 : -1;
-    this._emitProjectionChanged();
-  }
   setProjectionTexture(src, sourceFile = null) {
     const prev = this._projection.texture;
     if (prev instanceof HTMLVideoElement && prev !== src) {
@@ -384,6 +394,10 @@ export class Editor2D extends EventTarget {
     }
     this._projection.texture = src || null;
     this._projection._sourceFile = sourceFile || null;
+    // Keep the placement's image in sync so the 2D editor draws the texture.
+    // Placement (x/scale/rotation) is intentionally preserved — swapping media
+    // inherits the current frame.
+    this._projection.place.image = src || null;
     this._syncProjectionVideo();
     this._emitProjectionChanged();
   }
@@ -395,6 +409,44 @@ export class Editor2D extends EventTarget {
   toggleProjectionInvert() {
     this._projection.maskInvert = !this._projection.maskInvert;
     this._emitProjectionChanged();
+  }
+
+  // The "mapled" gesture target: the projection frame when projection is on,
+  // otherwise the active group's mapled. Lets the existing 2D drag/scale/flip/
+  // rotate code edit the projection frame without LED selection.
+  _mapledTarget() {
+    if (this._projection?.enabled) return this._projection.place;
+    if (this.activeGroup === GROUP_ALL) return null;
+    return this._ensureGroup(this._activeKey());
+  }
+
+  // Receive the world→canvas guide transform + projected model wireframe
+  // (computed in main.js from the 3D model). Transient — not serialized.
+  setProjectionGuide(guide, segments, footprint) {
+    const p = this._projection;
+    p._guide = guide || null;
+    p._segments = segments || null;
+    p._footprint = footprint || null;
+    this.render();
+    this._emitProjectionChanged();
+  }
+
+  // Fit the projection frame to the model's projected footprint (so the texture
+  // initially covers the model). Width-fit; the mask carves the rest.
+  fitProjectionPlacement() {
+    const p = this._projection;
+    const fp = p._footprint;
+    const img = p.place.image;
+    if (!fp || !img) return false;
+    const nat = this._mapledNaturalSize(img);
+    if (!nat.w) return false;
+    p.place.scale = fp.w / nat.w;
+    p.place.x = fp.x;
+    p.place.y = fp.y;
+    p.place.rotation = 0;
+    this.render();
+    this._emitProjectionChanged();
+    return true;
   }
   setGridSize(v) { this.gridSize = Math.max(1, +v || 50); this.render(); }
   setSnap(on) { this.snapToGrid = !!on; }
@@ -503,24 +555,26 @@ export class Editor2D extends EventTarget {
     return 'mapled';
   }
 
-  // Rotate the active group's mapled image/video by `rad` (default 90°).
+  // Rotate the mapled image/video (or projection frame) by `rad` (default 90°).
   rotateMapled(rad = Math.PI / 2) {
-    const g = this._currentMapled();
+    const g = this._mapledTarget();
     if (!g || !g.image) return false;
     g.rotation = ((g.rotation || 0) + rad) % (Math.PI * 2);
     this.render();
     this._emitMapledChanged();
+    if (this._projection?.enabled) this._emitProjectionChanged();
     return true;
   }
 
-  // Mirror the active group's mapled image horizontally / vertically.
+  // Mirror the mapled image (or projection frame) horizontally / vertically.
   flipMapled(axis) {
-    const g = this._currentMapled();
+    const g = this._mapledTarget();
     if (!g || !g.image) return false;
     if (axis === 'h') g.flipH = !g.flipH;
     else g.flipV = !g.flipV;
     this.render();
     this._emitMapledChanged();
+    if (this._projection?.enabled) this._emitProjectionChanged();
     return true;
   }
 
@@ -613,7 +667,7 @@ export class Editor2D extends EventTarget {
   }
 
   _hitTestMapled(wx, wy) {
-    const cur = this._currentMapled();
+    const cur = this._mapledTarget();
     if (!cur || !cur.image) return null;
     const sz = this._mapledNaturalSize(cur.image);
     const w = sz.w * cur.scale, h = sz.h * cur.scale;
@@ -749,7 +803,8 @@ export class Editor2D extends EventTarget {
     // Mapled tool: drag/resize the mapled overlay.
     if (this._tool === 'mapled') {
       if (!hit) return;
-      const cur = this._ensureGroup(this._activeKey());
+      const cur = this._mapledTarget();
+      if (!cur) return;
       this.dispatchEvent(new CustomEvent('transaction-start', { detail: { kind: 'mapled-move' } }));
       this._mode = hit.kind;
       const sz = this._mapledNaturalSize(cur.image);
@@ -835,6 +890,7 @@ export class Editor2D extends EventTarget {
       this._applyMapledTransform(w);
       this.render();
       this._emitMapledChanged();
+      if (this._projection?.enabled) this._emitProjectionChanged();
       return;
     }
 
@@ -878,9 +934,9 @@ export class Editor2D extends EventTarget {
   }
 
   _applyMapledTransform(world) {
-    const cur = this._ensureGroup(this._activeKey());
+    const cur = this._mapledTarget();
     const o = this._dragOrigin;
-    if (!o) return;
+    if (!cur || !o) return;
 
     if (this._mode === 'mapled-drag') {
       cur.x = o.x + (world.x - o.worldDown.x);
@@ -1100,7 +1156,10 @@ export class Editor2D extends EventTarget {
 
     this._drawGrid(W, H);
 
-    if (this._renderMode === 'preview') {
+    if (this._projection?.enabled) {
+      // Projection setup: model wireframe guide + texture/mask frame (no LEDs).
+      this._renderProjectionSetup();
+    } else if (this._renderMode === 'preview') {
       this._renderPreviewMode(W, H);
     } else {
       this._renderSetupMode();
@@ -1108,6 +1167,60 @@ export class Editor2D extends EventTarget {
 
     if (this._tool === 'mapled') this._drawMapledHandles();
     ctx.restore();
+  }
+
+  // Projection mode: draw the projected model wireframe as a placement guide,
+  // then the texture and (semi-transparent) mask over it so the user can dial in
+  // the mapping area onto the 3D model. LEDs are hidden for clarity.
+  _renderProjectionSetup() {
+    const ctx = this.ctx;
+    const p = this._projection;
+
+    // Wireframe guide (segments are precomputed in canvas-world coords).
+    const segs = p._segments;
+    if (segs && segs.length >= 4) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(129,172,255,0.5)';
+      ctx.lineWidth = 1 / this.viewScale;
+      ctx.beginPath();
+      for (let i = 0; i + 3 < segs.length; i += 4) {
+        ctx.moveTo(segs[i], segs[i + 1]);
+        ctx.lineTo(segs[i + 2], segs[i + 3]);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+    // Footprint outline (model bounding box in the projection plane).
+    if (p._footprint) {
+      const f = p._footprint;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(129,172,255,0.25)';
+      ctx.setLineDash([6 / this.viewScale, 4 / this.viewScale]);
+      ctx.lineWidth = 1 / this.viewScale;
+      ctx.strokeRect(f.x, f.y, f.w, f.h);
+      ctx.restore();
+    }
+
+    const place = p.place;
+    const tex = place.image;
+    if (tex) {
+      const sz = this._mapledNaturalSize(tex);
+      ctx.globalAlpha = place.opacity ?? 0.85;
+      this._drawMapledImage(place, sz);
+      ctx.globalAlpha = 1;
+      // Frame outline.
+      ctx.strokeStyle = 'rgba(234,95,40,0.6)';
+      ctx.lineWidth = 1 / this.viewScale;
+      ctx.strokeRect(place.x, place.y, sz.w * place.scale, sz.h * place.scale);
+      // Mask overlay stretched to the SAME frame so the visible area is clear.
+      if (p.mask) {
+        const fw = sz.w * place.scale, fh = sz.h * place.scale;
+        const mPlace = { image: p.mask, x: place.x, y: place.y, scale: 1, rotation: place.rotation, flipH: place.flipH, flipV: place.flipV };
+        ctx.globalAlpha = 0.4;
+        this._drawMapledImage(mPlace, { w: fw, h: fh });
+        ctx.globalAlpha = 1;
+      }
+    }
   }
 
   // Draw the mapled image at its placement, honouring per-group flip flags.
@@ -1192,7 +1305,7 @@ export class Editor2D extends EventTarget {
   }
 
   _drawMapledHandles() {
-    const cur = this._currentMapled();
+    const cur = this._mapledTarget();
     if (!cur || !cur.image) return;
     const sz = this._mapledNaturalSize(cur.image);
     const w = sz.w * cur.scale, h = sz.h * cur.scale;

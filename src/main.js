@@ -1,6 +1,7 @@
 // Application bootstrap. Wires the file loader, 3D viewer, 2D editor,
 // LED manager, undo stack, sections manager and the surrounding UI together.
 
+import * as THREE from 'three';
 import { LedManager } from './ledManager.js';
 import { Viewer3D } from './viewer3d.js';
 import { Editor2D, GROUP_ALL } from './editor2d.js';
@@ -440,6 +441,12 @@ class VideoSync {
         vs.push(g.image);
       }
     }
+    // The enabled Projection layer's texture video is driven by the same controls.
+    const proj = editor.getProjection?.();
+    if (proj?.enabled && proj.texture instanceof HTMLVideoElement && !seen.has(proj.texture)) {
+      seen.add(proj.texture);
+      vs.push(proj.texture);
+    }
     this.videos = vs;
 
     if (!this.videos.length) {
@@ -596,6 +603,9 @@ const scenes = new SceneManager(editor, {
   onApply: () => {
     videoSync.refresh();
     editor.dispatchEvent(new CustomEvent('mapled-changed', { detail: { group: editor.activeGroup } }));
+    // The projection guide is transient (per model/axis); recompute for the
+    // scene we just switched to.
+    if (editor.getProjectionEnabled()) refreshProjectionGuide();
   },
 });
 
@@ -887,7 +897,6 @@ maskBtn.addEventListener('click', () => {
 const shapeModeSel  = $('#shape-mode');
 const projectionGrp = $('#projection-group');
 const projAxisSel   = $('#proj-axis');
-const projDirBtn    = $('#proj-dir');
 const projInvertBtn = $('#proj-invert-mask');
 const projTexBtn    = $('#proj-import-texture');
 const projMaskBtn   = $('#proj-import-mask');
@@ -912,17 +921,90 @@ function syncProjectionUI() {
 shapeModeSel.addEventListener('change', () => {
   if (shapeModeSel.value === 'projection') {
     editor.setProjectionEnabled(true);
+    refreshProjectionGuide();
     if (!viewer.modelRoot) toast(t('toast.projNoModel'), 'warn');
     else if (!editor.getProjection().texture) toast(t('toast.projEnabled'), 'info');
   } else if (editor.getProjectionEnabled?.()) {
     editor.setProjectionEnabled(false);
+    refreshProjectionGuide();
   }
   syncProjectionUI();
 });
 
-projAxisSel.addEventListener('change', () => editor.setProjectionAxis(projAxisSel.value));
-projDirBtn.addEventListener('click', () => editor.toggleProjectionDir());
+projAxisSel.addEventListener('change', () => { editor.setProjectionAxis(projAxisSel.value); refreshProjectionGuide(); });
 projInvertBtn.addEventListener('click', () => { editor.toggleProjectionInvert(); syncProjectionUI(); });
+
+// ---- Projection guide: world→canvas transform + projected model wireframe ----
+// Shared by the 2D editor (draws the wireframe + lets the user place the frame)
+// and the 3D overlay (derives projection UV from the same transform).
+const PROJ_PPM = 100, PROJ_OX = 60, PROJ_OY = 60;
+
+function projBasis(axis) {
+  const N = new THREE.Vector3(axis === 'x' ? 1 : 0, axis === 'y' ? 1 : 0, axis === 'z' ? 1 : 0);
+  const up = Math.abs(N.y) > 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(0, 1, 0);
+  const U = new THREE.Vector3().crossVectors(up, N).normalize();
+  const V = new THREE.Vector3().crossVectors(N, U).normalize();
+  return { U, V };
+}
+
+function projResolveAxis(p, model) {
+  if (p.axis === 'x' || p.axis === 'y' || p.axis === 'z') return p.axis;
+  const s = new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3());
+  if (s.x <= s.y && s.x <= s.z) return 'x';
+  if (s.y <= s.x && s.y <= s.z) return 'y';
+  return 'z';
+}
+
+function refreshProjectionGuide() {
+  const p = editor.getProjection();
+  if (!p?.enabled || !viewer.modelRoot) { editor.setProjectionGuide(null, null, null); viewer.projectionOverlay?.refresh(); return; }
+
+  const axis = projResolveAxis(p, viewer.modelRoot);
+  const { U, V } = projBasis(axis);
+  const box = new THREE.Box3().setFromObject(viewer.modelRoot);
+  const mn = box.min, mx = box.max;
+  let aMin = Infinity, aMax = -Infinity, bMin = Infinity, bMax = -Infinity;
+  const c = new THREE.Vector3();
+  for (let i = 0; i < 8; i++) {
+    c.set((i & 1) ? mx.x : mn.x, (i & 2) ? mx.y : mn.y, (i & 4) ? mx.z : mn.z);
+    const a = c.dot(U), b = c.dot(V);
+    aMin = Math.min(aMin, a); aMax = Math.max(aMax, a);
+    bMin = Math.min(bMin, b); bMax = Math.max(bMax, b);
+  }
+  const ox = PROJ_OX - aMin * PROJ_PPM;
+  const oy = PROJ_OY + bMax * PROJ_PPM; // canvasY = -b*ppm + oy ; b=bMax → PROJ_OY
+  const guide = { U: [U.x, U.y, U.z], V: [V.x, V.y, V.z], ppm: PROJ_PPM, ox, oy };
+  const footprint = { x: PROJ_OX, y: PROJ_OY, w: (aMax - aMin) * PROJ_PPM, h: (bMax - bMin) * PROJ_PPM };
+  editor.setProjectionGuide(guide, computeProjectedWireframe(viewer.modelRoot, U, V, ox, oy), footprint);
+  viewer.projectionOverlay?.refresh();
+}
+
+// Project the model's feature edges to canvas coords for the 2D guide. Capped so
+// a heavy model can't stall the editor.
+function computeProjectedWireframe(model, U, V, ox, oy) {
+  const out = [];
+  const MAX_SEGS = 40000;
+  const tmp = new THREE.Vector3();
+  model.updateWorldMatrix(true, true);
+  model.traverse((o) => {
+    if (!o.isMesh || !o.geometry || out.length >= MAX_SEGS * 4) return;
+    let edges;
+    try { edges = new THREE.EdgesGeometry(o.geometry, 25); } catch { return; }
+    const pos = edges.getAttribute('position');
+    const mw = o.matrixWorld;
+    for (let i = 0; i + 1 < pos.count && out.length < MAX_SEGS * 4; i += 2) {
+      tmp.fromBufferAttribute(pos, i).applyMatrix4(mw);
+      out.push(tmp.dot(U) * PROJ_PPM + ox, -tmp.dot(V) * PROJ_PPM + oy);
+      tmp.fromBufferAttribute(pos, i + 1).applyMatrix4(mw);
+      out.push(tmp.dot(U) * PROJ_PPM + ox, -tmp.dot(V) * PROJ_PPM + oy);
+    }
+    edges.dispose();
+  });
+  return out;
+}
+
+// Recompute the guide whenever the model changes while projection is active.
+viewer.addEventListener('model-loaded', () => { if (editor.getProjectionEnabled()) refreshProjectionGuide(); });
 
 // Import the projected texture (image or video) — independent of LED groups.
 projTexBtn.addEventListener('click', () => projTexFile.click());
@@ -932,7 +1014,15 @@ projTexFile.addEventListener('change', async (e) => {
   if (!file) return;
   const el = await loadMediaElement(file);
   if (!el) { toast(t('toast.unsupported'), 'error'); return; }
+  // Fit the frame to the model footprint only on the FIRST texture (placement
+  // still at default). Swapping a texture later keeps the current frame.
+  const pl = editor.getProjection().place;
+  const isDefault = pl.x === 60 && pl.y === 60 && pl.scale === 1 && (pl.rotation || 0) === 0;
   editor.setProjectionTexture(el, file);
+  refreshProjectionGuide();
+  if (isDefault) editor.fitProjectionPlacement();
+  videoSync.refresh();
+  if (el instanceof HTMLVideoElement) videoSync.play();
   toast(t('toast.projTextureLoaded'), 'success');
 });
 
@@ -981,8 +1071,9 @@ async function loadMediaElement(file) {
   return null;
 }
 
-// Keep the projection toolbar in sync when the layer changes (edits, scene swap).
-editor.addEventListener('projection-changed', syncProjectionUI);
+// Keep the projection toolbar + video controls in sync when the layer changes
+// (edits, scene swap, texture import).
+editor.addEventListener('projection-changed', () => { syncProjectionUI(); videoSync.refresh(); });
 syncProjectionUI();
 
 // Undo button (top bar).

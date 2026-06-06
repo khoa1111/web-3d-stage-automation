@@ -1,41 +1,41 @@
 // 3D projection-mapping overlay — orthographic (parallel) texture projection.
 //
-// This is the engine behind the "Projection" LED shape type. Unlike
-// MapledOverlay3D — which maps each group's image onto its individual LED
-// panels — the projection layer casts a single image/video ORTHOGRAPHICALLY
-// onto the *whole imported 3D model*, exactly like a parallel-ray video
-// projector. It is decoupled from LED groups: there is ONE projection layer per
-// scene (editor.getProjection()), so it works even with no LEDs grouped.
+// The "Projection" layer casts a single image/video ORTHOGRAPHICALLY onto the
+// whole imported 3D model, like a parallel-ray video projector. It is decoupled
+// from LED groups (one layer per scene) and is driven by the SAME 2D placement
+// the user dials in over the model wireframe guide in the 2D editor:
 //
-// Pipeline:
-//   1. Pick a projection axis. 'auto' = perpendicular to the model's widest
-//      bounding-box face (i.e. looking down the model's THINNEST dimension);
-//      the user can override to X / Y / Z and flip the direction.
-//   2. Build an orthonormal frame (U = right, V = up, N = projection axis) and
-//      measure the model's footprint in that plane → a [0,1]×[0,1] image frame.
-//   3. Clone every model mesh into an overlay group sharing a ShaderMaterial
-//      that, per fragment, derives UV from world position projected onto U/V.
-//      The fragment samples the alpha MASK (imported PNG, optionally inverted)
-//      to carve out the visible area, then the texture inside it.
-//
-// Because all adjustment lives on the layer (axis / dir / mask), swapping the
-// texture keeps the exact same projection setup — the new media simply inherits
-// the current frame. (Requirement: "changing texture auto-applies the preview
-// adjustment.")
+//   * main.js computes a world→canvas "guide" transform for the chosen axis:
+//       canvasX = dot(P,U)*ppm + ox ,  canvasY = -dot(P,V)*ppm + oy
+//     and feeds the projected model wireframe to the 2D editor.
+//   * The user positions/scales the projection FRAME (place: x,y,scale,rotation,
+//     flip) over that wireframe. The texture fills the frame; the mask carves
+//     its alpha within the same frame.
+//   * Here, every model fragment maps world position → canvas coords → frame UV,
+//     so the 3D result matches the 2D placement exactly.
 
 import * as THREE from 'three';
 
 const VERT = /* glsl */ `
   uniform vec3 uU;
   uniform vec3 uV;
-  uniform vec2 uMin;
-  uniform vec2 uExtent;
+  uniform float uPpm;
+  uniform vec2 uO;
+  uniform vec2 uCenter;   // frame centre in canvas coords
+  uniform vec2 uHalf;     // half frame size (canvas px)
+  uniform float uRot;     // frame rotation (radians)
+  uniform vec2 uFlip;     // 0/1 per axis
   varying vec2 vUv;
   void main() {
     vec3 wp = (modelMatrix * vec4(position, 1.0)).xyz;
-    float u = (dot(wp, uU) - uMin.x) / max(uExtent.x, 1e-6);
-    float v = (dot(wp, uV) - uMin.y) / max(uExtent.y, 1e-6);
-    vUv = vec2(u, v);
+    vec2 c = vec2(dot(wp, uU) * uPpm + uO.x, -dot(wp, uV) * uPpm + uO.y);
+    vec2 d = c - uCenter;
+    float cs = cos(-uRot), sn = sin(-uRot);
+    vec2 r = vec2(cs * d.x - sn * d.y, sn * d.x + cs * d.y);
+    vec2 uv = r / (2.0 * uHalf) + 0.5;
+    uv.x = mix(uv.x, 1.0 - uv.x, uFlip.x);
+    uv.y = mix(uv.y, 1.0 - uv.y, uFlip.y);
+    vUv = uv;
     gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
   }
 `;
@@ -78,8 +78,12 @@ export class ProjectionOverlay3D {
         uMaskInvert: { value: 0 },
         uU:          { value: new THREE.Vector3(1, 0, 0) },
         uV:          { value: new THREE.Vector3(0, 1, 0) },
-        uMin:        { value: new THREE.Vector2(0, 0) },
-        uExtent:     { value: new THREE.Vector2(1, 1) },
+        uPpm:        { value: 100 },
+        uO:          { value: new THREE.Vector2(0, 0) },
+        uCenter:     { value: new THREE.Vector2(0, 0) },
+        uHalf:       { value: new THREE.Vector2(1, 1) },
+        uRot:        { value: 0 },
+        uFlip:       { value: new THREE.Vector2(0, 0) },
       },
       vertexShader: VERT,
       fragmentShader: FRAG,
@@ -118,7 +122,10 @@ export class ProjectionOverlay3D {
   refresh() {
     const model = this.viewer?.modelRoot;
     const p = this.editor.getProjection?.();
-    const show = this._enabled && !!model && !!p?.enabled && !!p?.texture;
+    const place = p?.place;
+    const guide = p?._guide;
+    const tex = place?.image;
+    const show = this._enabled && !!model && !!p?.enabled && !!tex && !!guide;
 
     if (!show) {
       this.container.visible = false;
@@ -126,72 +133,36 @@ export class ProjectionOverlay3D {
       return;
     }
 
-    const axis = this._resolveAxis(p, model);
-    const frame = this._computeFrame(model, axis);
-
     this._rebuildMeshes(model);
-    this._updateTexture(p.texture);
+    this._updateTexture(tex);
     this._updateMask(p);
-    this._applyFrame(frame, p.dir);
+    this._applyPlacement(guide, place, tex);
     this.container.visible = true;
 
     this.viewer?.requestRender?.();
   }
 
-  // ---------- projection frame maths ----------
-
-  // Which world axis ('x'|'y'|'z') to project along. 'auto' = the model's
-  // thinnest bounding-box dimension (perpendicular to its widest face).
-  _resolveAxis(p, model) {
-    if (p.axis === 'x' || p.axis === 'y' || p.axis === 'z') return p.axis;
-    const s = new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3());
-    if (s.x <= s.y && s.x <= s.z) return 'x';
-    if (s.y <= s.x && s.y <= s.z) return 'y';
-    return 'z';
-  }
-
-  // Orthonormal frame + the model's footprint (min / extent) along U and V.
-  _computeFrame(model, axis) {
-    const box = new THREE.Box3().setFromObject(model);
-    const min = box.min, max = box.max;
-    const N = new THREE.Vector3(axis === 'x' ? 1 : 0, axis === 'y' ? 1 : 0, axis === 'z' ? 1 : 0);
-    const { U, V } = this._basis(N);
-    let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
-    for (let i = 0; i < 8; i++) {
-      const c = new THREE.Vector3(
-        (i & 1) ? max.x : min.x,
-        (i & 2) ? max.y : min.y,
-        (i & 4) ? max.z : min.z,
-      );
-      const u = c.dot(U), v = c.dot(V);
-      uMin = Math.min(uMin, u); uMax = Math.max(uMax, u);
-      vMin = Math.min(vMin, v); vMax = Math.max(vMax, v);
-    }
-    return { U, V, uMin, vMin, uExtent: uMax - uMin, vExtent: vMax - vMin };
-  }
-
-  // Right-handed frame around projection normal N. V points roughly "up" so the
-  // texture lands upright; U is the in-plane right vector.
-  _basis(N) {
-    const up = Math.abs(N.y) > 0.9 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(0, 1, 0);
-    const U = new THREE.Vector3().crossVectors(up, N).normalize();
-    const V = new THREE.Vector3().crossVectors(N, U).normalize();
-    return { U, V };
-  }
-
-  _applyFrame(f, dir) {
-    // Flipping the direction mirrors the U axis (we view the model from the
-    // opposite side), so the image isn't reversed when projected from behind.
-    const U = dir < 0 ? f.U.clone().multiplyScalar(-1) : f.U;
-    const uMin = dir < 0 ? -(f.uMin + f.uExtent) : f.uMin;
+  // Push the world→canvas guide + 2D frame placement into the shader uniforms.
+  _applyPlacement(guide, place, tex) {
     const u = this.material.uniforms;
-    u.uU.value.copy(U);
-    u.uV.value.copy(f.V);
-    u.uMin.value.set(uMin, f.vMin);
-    u.uExtent.value.set(f.uExtent, f.vExtent);
+    u.uU.value.set(guide.U[0], guide.U[1], guide.U[2]);
+    u.uV.value.set(guide.V[0], guide.V[1], guide.V[2]);
+    u.uPpm.value = guide.ppm;
+    u.uO.value.set(guide.ox, guide.oy);
+
+    const nat = this._naturalSize(tex);
+    const w = nat.w * place.scale;
+    const h = nat.h * place.scale;
+    u.uCenter.value.set(place.x + w / 2, place.y + h / 2);
+    u.uHalf.value.set(Math.max(w / 2, 1e-3), Math.max(h / 2, 1e-3));
+    u.uRot.value = place.rotation || 0;
+    u.uFlip.value.set(place.flipH ? 1 : 0, place.flipV ? 1 : 0);
   }
 
-  // ---------- resources ----------
+  _naturalSize(src) {
+    if (src instanceof HTMLVideoElement) return { w: src.videoWidth || 1, h: src.videoHeight || 1 };
+    return { w: src.naturalWidth || src.width || 1, h: src.naturalHeight || src.height || 1 };
+  }
 
   // Mirror the model's meshes (shared geometry, baked world matrix) so the
   // projection material can shade them. Rebuilt only when the model changes.
@@ -236,6 +207,9 @@ export class ProjectionOverlay3D {
       tex.generateMipmaps = false;
       tex.minFilter = THREE.LinearFilter;
       tex.magFilter = THREE.LinearFilter;
+      // Frame UV has its origin at the top-left (matching the 2D canvas), so the
+      // texture must NOT be flipped — keep image row 0 at uv.y = 0.
+      tex.flipY = false;
     }
     this._texTex = tex;
     this._srcKey = src;
@@ -255,6 +229,7 @@ export class ProjectionOverlay3D {
         t.generateMipmaps = false;
         t.minFilter = THREE.LinearFilter;
         t.magFilter = THREE.LinearFilter;
+        t.flipY = false;
         t.needsUpdate = true;
         this._maskTex = t;
       }
