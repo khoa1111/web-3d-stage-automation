@@ -202,11 +202,56 @@ function extent(pts) {
   return len(sub(hi, lo));
 }
 
+// Heuristic: do these modules look like a few independent rectangular panels
+// (each its own plane / rotation / size), as opposed to a densely-tiled wall of
+// uniform modules that happens to curve? Two unit-free signals:
+//   * size variance — panels commonly differ a lot in width/height;
+//   * normal jumps  — neighbouring panels' face normals point in clearly
+//                     different directions (a smooth curve varies gently).
+// Requires per-module normals (nx,ny,nz); returns false if they're absent so
+// the caller falls back to the topology-based curve/dome logic.
+function looksLikePanels(modules) {
+  if (modules.length < 2) return false;
+  if (modules.some((m) => m.nx == null)) return false;
+
+  // Size coefficient of variation (std / mean of module areas).
+  const areas = modules.map((m) => Math.max(1, m.w) * Math.max(1, m.h));
+  const meanA = areas.reduce((s, a) => s + a, 0) / areas.length;
+  let varA = 0;
+  for (const a of areas) varA += (a - meanA) * (a - meanA);
+  const cv = meanA > 0 ? Math.sqrt(varA / areas.length) / meanA : 0;
+  if (cv > 0.35) return true;
+
+  // Median angle between neighbouring panels' normals.
+  const { neighbours } = buildNeighbours(modules);
+  const nmap = new Map(modules.map((m) => [m.id, norm([m.nx, m.ny, m.nz])]));
+  const angles = [];
+  for (const m of modules) {
+    for (const e of (neighbours.get(m.id) || [])) {
+      if (e.id < m.id) continue; // each pair once
+      const d = Math.min(1, Math.max(-1, Math.abs(dot(nmap.get(m.id), nmap.get(e.id)))));
+      angles.push(Math.acos(d));
+    }
+  }
+  const medAng = median(angles); // radians
+  if (medAng > 0.31) return true; // ~18°
+
+  return false;
+}
+
 export function detectShape(modules) {
   if (modules.length < 3) return 'flat';
   const pts = modules.map((m) => [m.x, m.y, m.z]);
   const { step, neighbours } = buildNeighbours(modules);
   const ext = extent(pts) || step;
+
+  // Independent panels: a handful of self-contained rectangular panels, each on
+  // its own plane / rotation / size (not a densely-tiled uniform grid). Checked
+  // BEFORE flat because such panels often stand in a roughly coplanar row — the
+  // flat path would catch them but lay them out with an arbitrary basis, losing
+  // uprightness and height offsets. looksLikePanels() returns false for uniform
+  // walls (equal normals, equal sizes), so those still take the flat path.
+  if (looksLikePanels(modules)) return 'panels';
 
   // Flat only if the points sit close to a plane AND that planar projection
   // does not overlap any modules. A noticeable arc projects with overlaps, so
@@ -437,6 +482,51 @@ function flatProject(modules, scalePxPerM) {
   return { placements };
 }
 
+// Independent rectangular panels: project each panel's centre onto a common
+// best-fit plane, keeping relative positions, but lay each one out UPRIGHT at
+// its true size. The vertical 2D axis is world-up projected into the plane so a
+// panel mounted higher in 3D stays higher in 2D.
+function planarPanels(modules, scalePxPerM) {
+  // Plane normal = average of per-panel normals (robust for sparse panels);
+  // fall back to a centroid plane-fit if normals are missing.
+  let normal = [0, 0, 0];
+  let haveNormals = true;
+  for (const m of modules) {
+    if (m.nx == null) { haveNormals = false; break; }
+    const n = norm([m.nx, m.ny, m.nz]);
+    // Align hemispheres before averaging so opposing normals don't cancel.
+    if (dot(n, normal) < 0 && len(normal) > 1e-6) normal = add(normal, scaleV(n, -1));
+    else normal = add(normal, n);
+  }
+  const pts = modules.map((m) => [m.x, m.y, m.z]);
+  let centroid;
+  if (haveNormals && len(normal) > 1e-6) {
+    normal = norm(normal);
+    centroid = scaleV(pts.reduce((a, p) => add(a, p), [0, 0, 0]), 1 / pts.length);
+  } else {
+    const fit = fitPlaneResidual(pts);
+    normal = fit.normal; centroid = fit.centroid;
+  }
+
+  // In-plane basis: vertical axis = world-up projected into the plane.
+  const worldUp = [0, 1, 0];
+  let v = sub(worldUp, scaleV(normal, dot(worldUp, normal)));
+  if (len(v) < 1e-6) v = sub([0, 0, 1], scaleV(normal, dot([0, 0, 1], normal))); // normal ~vertical
+  v = norm(v);
+  const u = norm(cross(v, normal)); // horizontal axis in plane
+
+  const placements = new Map();
+  for (const m of modules) {
+    const d = sub([m.x, m.y, m.z], centroid);
+    placements.set(m.id, {
+      px: dot(d, u) * scalePxPerM,
+      py: -dot(d, v) * scalePxPerM, // canvas Y points down
+      w: m.w, h: m.h,               // true size, upright (rotation stays 0)
+    });
+  }
+  return { placements };
+}
+
 // ---------- public entry ----------
 // modules: [{ id, x, y, z (metres, centre), w, h (px module size) }]
 // opts: { scale (px per metre), shape ('auto'|'flat'|'curved'|'cylinder'|'dome'|'freeform') }
@@ -453,6 +543,9 @@ export function unwrapModules(modules, opts = {}) {
     for (const [id, p] of placements) positions.set(id, { x: p.px, y: p.py, w: p.w, h: p.h });
   } else if (shape === 'flat') {
     const { placements } = flatProject(modules, scale);
+    for (const [id, p] of placements) positions.set(id, { x: p.px, y: p.py, w: p.w, h: p.h });
+  } else if (shape === 'panels') {
+    const { placements } = planarPanels(modules, scale);
     for (const [id, p] of placements) positions.set(id, { x: p.px, y: p.py, w: p.w, h: p.h });
   } else {
     // curved / cylinder / freeform -> BFS grid (module-step spacing == arc length).

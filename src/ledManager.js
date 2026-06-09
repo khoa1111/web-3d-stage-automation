@@ -81,7 +81,7 @@ export class LedManager extends EventTarget {
     if (!mesh || !mesh.isMesh) return null;
     if (this.has(mesh.uuid)) return this.findByMesh(mesh.uuid);
 
-    // Compute world-aligned bounding box for size hints.
+    // Compute world-aligned bounding box (for center + legacy size hints).
     mesh.updateWorldMatrix(true, false);
     _bbox.setFromObject(mesh);
     _bbox.getSize(_size);
@@ -89,18 +89,14 @@ export class LedManager extends EventTarget {
     mesh.matrixWorld.decompose(new THREE.Vector3(), _quat, _scale);
     const euler = new THREE.Euler().setFromQuaternion(_quat, 'YXZ');
 
-    // Real-world size (meters → millimeters). We assume the imported model uses
-    // meters by default, which is the SketchUp Collada default.
-    const widthMm = Math.max(_size.x, _size.y, _size.z, 0.05) * 1000;
-    const heightMm = Math.max(Math.min(_size.y, Math.max(_size.x, _size.z)), 0.05) * 1000;
-    // Heuristic: pick the two largest dims as the panel face.
-    const dims = [
-      { axis: 'x', val: _size.x },
-      { axis: 'y', val: _size.y },
-      { axis: 'z', val: _size.z },
-    ].sort((a, b) => b.val - a.val);
-    const realW = dims[0].val * 1000;
-    const realH = dims[1].val * 1000;
+    // True panel geometry from the mesh's LOCAL bounding box + world transform.
+    // The world AABB above inflates rotated panels and picks the wrong face;
+    // the local box gives the real face size and orientation regardless of how
+    // the panel is tilted in 3D. We keep `realW/realH` and the face normal/up
+    // vectors derived this way so auto-align can lay each panel flat upright.
+    const panel = _panelGeometry(mesh, _quat, _scale);
+    const realW = panel.realW;   // mm, larger face dimension
+    const realH = panel.realH;   // mm, smaller face dimension
 
     const id = uid('led');
     const color = ledColor(id);
@@ -118,11 +114,15 @@ export class LedManager extends EventTarget {
       pixelW: Math.max(64, Math.round((realW / pitch) / 32) * 32),
       pixelH: Math.max(64, Math.round((realH / pitch) / 32) * 32),
       pixelPitch: pitch,
-      // 3D info.
+      // 3D info. cx..cz = world AABB centre; rx..rz = mesh euler (YXZ);
+      // sx..sz = world AABB size; nx..nz = panel face normal (unit, world);
+      // ux..uz = panel "up" axis (unit, world) — used to keep panels upright.
       world: {
         cx: _center.x, cy: _center.y, cz: _center.z,
         rx: euler.x, ry: euler.y, rz: euler.z,
         sx: _size.x, sy: _size.y, sz: _size.z,
+        nx: panel.nx, ny: panel.ny, nz: panel.nz,
+        ux: panel.ux, uy: panel.uy, uz: panel.uz,
       },
       // 2D mapping (px on canvas).
       map2d: this._allocate2dSlot(realW, realH),
@@ -474,6 +474,9 @@ export class LedManager extends EventTarget {
         x: l.world.cx, y: l.world.cy, z: l.world.cz,
         w: Math.max(8, l.realW * scale / 1000),
         h: Math.max(8, l.realH * scale / 1000),
+        // Per-panel face normal + up (for the 'panels' alignment path).
+        nx: l.world.nx, ny: l.world.ny, nz: l.world.nz,
+        ux: l.world.ux, uy: l.world.uy, uz: l.world.uz,
       }));
       let res;
       try { res = unwrapModules(modules, { scale, shape: shapeOverride }); }
@@ -712,6 +715,79 @@ export class LedManager extends EventTarget {
   on(type, handler) { this.addEventListener(type, handler); return () => this.removeEventListener(type, handler); }
 }
 
+// Reusable scratch vectors for _panelGeometry (avoid per-LED allocation).
+const _pgLocalSize = new THREE.Vector3();
+const _pgBox = new THREE.Box3();
+const _pgNormal = new THREE.Vector3();
+const _pgUp = new THREE.Vector3();
+
+// Derive a panel's TRUE face size + orientation from the mesh's local geometry
+// and world transform, instead of the world-axis-aligned bounding box (which
+// inflates rotated panels and mis-picks the face).
+//
+// Returns { realW, realH (mm, W>=H), nx,ny,nz (face normal, world unit),
+//           ux,uy,uz (panel up, world unit) }.
+function _panelGeometry(mesh, quat, scale) {
+  const geom = mesh.geometry;
+  if (!geom) return _panelFallback(mesh, quat);
+  if (!geom.boundingBox) { try { geom.computeBoundingBox(); } catch { return _panelFallback(mesh, quat); } }
+  if (!geom.boundingBox) return _panelFallback(mesh, quat);
+
+  _pgBox.copy(geom.boundingBox);
+  _pgBox.getSize(_pgLocalSize);
+  // True world dimensions along the mesh's OWN axes (rotation-independent).
+  const dimX = Math.abs(_pgLocalSize.x * scale.x);
+  const dimY = Math.abs(_pgLocalSize.y * scale.y);
+  const dimZ = Math.abs(_pgLocalSize.z * scale.z);
+
+  // Rank the three local axes; smallest = thickness (face normal direction),
+  // the two largest span the face. Larger of those two = width, other = height.
+  const axes = [
+    { axis: 'x', dim: dimX, dir: [1, 0, 0] },
+    { axis: 'y', dim: dimY, dir: [0, 1, 0] },
+    { axis: 'z', dim: dimZ, dir: [0, 0, 1] },
+  ].sort((a, b) => b.dim - a.dim);
+  const faceA = axes[0];   // largest face axis
+  const faceB = axes[1];   // second face axis
+  const thin = axes[2];    // thickness → normal
+
+  // Face normal: the thin local axis, rotated into world space.
+  _pgNormal.set(thin.dir[0], thin.dir[1], thin.dir[2]).applyQuaternion(quat).normalize();
+
+  // Panel "up": of the two face axes, pick the one whose world direction is most
+  // vertical (largest |y|), so 2D height tracks real-world height.
+  const wA = new THREE.Vector3(faceA.dir[0], faceA.dir[1], faceA.dir[2]).applyQuaternion(quat).normalize();
+  const wB = new THREE.Vector3(faceB.dir[0], faceB.dir[1], faceB.dir[2]).applyQuaternion(quat).normalize();
+  const upVec = Math.abs(wA.y) >= Math.abs(wB.y) ? wA : wB;
+  if (upVec.y < 0) upVec.multiplyScalar(-1); // point up
+
+  return {
+    realW: Math.max(faceA.dim, faceB.dim) * 1000,
+    realH: Math.min(faceA.dim, faceB.dim) * 1000,
+    nx: _pgNormal.x, ny: _pgNormal.y, nz: _pgNormal.z,
+    ux: upVec.x, uy: upVec.y, uz: upVec.z,
+  };
+}
+
+// Fallback when local geometry isn't available: reuse the world AABB heuristic
+// for size and synthesize a normal from the mesh rotation (local +Z → world).
+function _panelFallback(mesh, quat) {
+  _bbox.setFromObject(mesh);
+  _bbox.getSize(_size);
+  const dims = [
+    { dim: _size.x }, { dim: _size.y }, { dim: _size.z },
+  ].sort((a, b) => b.dim - a.dim);
+  _pgNormal.set(0, 0, 1).applyQuaternion(quat).normalize();
+  _pgUp.set(0, 1, 0).applyQuaternion(quat).normalize();
+  if (_pgUp.y < 0) _pgUp.multiplyScalar(-1);
+  return {
+    realW: dims[0].dim * 1000,
+    realH: dims[1].dim * 1000,
+    nx: _pgNormal.x, ny: _pgNormal.y, nz: _pgNormal.z,
+    ux: _pgUp.x, uy: _pgUp.y, uz: _pgUp.z,
+  };
+}
+
 /**
  * @typedef {Object} LedRecord
  * @property {string} id
@@ -723,7 +799,7 @@ export class LedManager extends EventTarget {
  * @property {number} pixelW
  * @property {number} pixelH
  * @property {number} pixelPitch
- * @property {{cx:number,cy:number,cz:number,rx:number,ry:number,rz:number,sx:number,sy:number,sz:number}} world
+ * @property {{cx:number,cy:number,cz:number,rx:number,ry:number,rz:number,sx:number,sy:number,sz:number,nx:number,ny:number,nz:number,ux:number,uy:number,uz:number}} world
  * @property {{x:number,y:number,w:number,h:number,rotation:number}} map2d
  * @property {boolean} hidden
  * @property {string} group
