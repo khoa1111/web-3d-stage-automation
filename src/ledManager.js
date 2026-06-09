@@ -754,16 +754,24 @@ function _panelGeometry(mesh, quat, scale) {
   // Face normal: the thin local axis, rotated into world space.
   _pgNormal.set(thin.dir[0], thin.dir[1], thin.dir[2]).applyQuaternion(quat).normalize();
 
-  // Panel "up": of the two face axes, pick the one whose world direction is most
-  // vertical (largest |y|), so 2D height tracks real-world height.
+  // Decide width vs height by WORLD ORIENTATION, not by magnitude: of the two
+  // face axes, the one whose world direction is more vertical (larger |y|) is
+  // the panel's HEIGHT axis (and "up"); the other is its WIDTH axis. Assigning
+  // by verticality keeps a panel that is only rotated about the vertical Y axis
+  // upright in 2D — its width/height never get swapped, so a pure Y rotation
+  // produces no change. (A magnitude rule would force every panel to landscape
+  // and make tall panels appear rotated 90°.)
   const wA = new THREE.Vector3(faceA.dir[0], faceA.dir[1], faceA.dir[2]).applyQuaternion(quat).normalize();
   const wB = new THREE.Vector3(faceB.dir[0], faceB.dir[1], faceB.dir[2]).applyQuaternion(quat).normalize();
-  const upVec = Math.abs(wA.y) >= Math.abs(wB.y) ? wA : wB;
+  const aIsUp = Math.abs(wA.y) >= Math.abs(wB.y);
+  const upAxis = aIsUp ? faceA : faceB;     // vertical-most face axis → height
+  const widthAxis = aIsUp ? faceB : faceA;  // the other face axis → width
+  const upVec = aIsUp ? wA : wB;
   if (upVec.y < 0) upVec.multiplyScalar(-1); // point up
 
   return {
-    realW: Math.max(faceA.dim, faceB.dim) * 1000,
-    realH: Math.min(faceA.dim, faceB.dim) * 1000,
+    realW: widthAxis.dim * 1000,
+    realH: upAxis.dim * 1000,
     nx: _pgNormal.x, ny: _pgNormal.y, nz: _pgNormal.z,
     ux: upVec.x, uy: upVec.y, uz: upVec.z,
   };
