@@ -747,6 +747,8 @@ export class SectionsManager {
     if (!snap?.leds) return;
     this.ledManager.pixelPitch = snap.pixelPitch ?? 3.9;
     this.ledManager.restore(snap, this.ledManager._modelRoot);
+    // Real panels mirror their reference's mapping — re-apply after restore.
+    this.ledManager.applyReferenceMappings();
     if (snap.view) {
       this.editor.viewScale = snap.view.scale ?? 1;
       this.editor.viewTx = snap.view.tx ?? 0;

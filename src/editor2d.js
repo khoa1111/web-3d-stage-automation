@@ -367,8 +367,10 @@ export class Editor2D extends EventTarget {
   }
 
   _activeGroupLeds() {
-    if (this.activeGroup === GROUP_ALL) return this.ledManager.list();
-    return this.ledManager.list().filter(l => (l.group || '') === this.activeGroup);
+    // Real (paired) panels are 3D-only; never interact with them in 2D.
+    const list = this.ledManager.list().filter(l => l.role !== 'real');
+    if (this.activeGroup === GROUP_ALL) return list;
+    return list.filter(l => (l.group || '') === this.activeGroup);
   }
 
   setSolo(on) {
@@ -436,6 +438,10 @@ export class Editor2D extends EventTarget {
     const solo = this._solo && this.activeGroup !== GROUP_ALL;
     return this.ledManager.list().filter((led) => {
       if (led.hidden) return false;
+      // "Real" panels are paired 3D-only outputs: their map2d mirrors a reference
+      // panel, so showing them in 2D just stacks a duplicate rect the user could
+      // drag out of sync. Map onto the reference; the real panel follows in 3D.
+      if (led.role === 'real') return false;
       if (solo && (led.group || '') !== this.activeGroup) return false;
       return true;
     });
@@ -450,6 +456,7 @@ export class Editor2D extends EventTarget {
     const out = [];
     for (const led of this.ledManager.list()) {
       if (led.locked || led.hidden) continue;
+      if (led.role === 'real') continue; // 3D-only paired output
       if (this.activeGroup !== GROUP_ALL && (led.group || '') !== this.activeGroup) continue;
       if (solo && (led.group || '') !== this.activeGroup) continue;
       const cs = this._ledCorners(led);
@@ -469,6 +476,7 @@ export class Editor2D extends EventTarget {
       const led = list[i];
       // Locked LEDs and LEDs outside the active group are not interactive.
       if (led.locked) continue;
+      if (led.role === 'real') continue; // 3D-only paired output
       if (this.activeGroup !== GROUP_ALL && (led.group || '') !== this.activeGroup) continue;
 
       const m = led.map2d;

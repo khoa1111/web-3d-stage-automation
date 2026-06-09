@@ -17,6 +17,9 @@ export class UI {
     /** Group names whose children are collapsed in the LED list. */
     this._collapsedGroups = new Set();
 
+    /** LED id awaiting a pairing partner (reference→real), or null. */
+    this._pairingFrom = null;
+
     /** When true, the next object-tree render scrolls the active row into view. */
     this._scrollPending = false;
 
@@ -27,6 +30,15 @@ export class UI {
       this.renderStats();
     });
     ledManager.on('selection', () => {
+      // While pairing, a single fresh LED selection (e.g. clicked in the 3D
+      // view) completes the pair with the awaiting reference panel.
+      if (this._pairingFrom) {
+        const sel = [...ledManager.selection];
+        if (sel.length === 1 && sel[0] !== this._pairingFrom) {
+          this._completePairing(sel[0]);
+          return;
+        }
+      }
       this._scrollPending = true;
       this.renderObjectTree();
       this.renderLedList();
@@ -357,17 +369,31 @@ export class UI {
   // render order (used to compute Shift+click ranges).
   _buildLedItem(led, visibleOrder) {
     const isSelected = this.ledManager.isSelected(led.id);
+    const isPairing = this._pairingFrom === led.id;
     const li = document.createElement('li');
     li.className = 'led-item'
       + (isSelected ? ' selected' : '')
-      + (led.locked ? ' locked' : '');
+      + (led.locked ? ' locked' : '')
+      + (led.role ? ` role-${led.role}` : '')
+      + (isPairing ? ' pairing-src' : '');
+
+    // Role badge + pair/unpair control. Reference panels show 🔗REF, real show
+    // 🔗REAL; either can be unpaired. Unpaired panels offer "link" to start pairing.
+    const paired = !!led.linkId;
+    const badge = paired
+      ? `<span class="led-rolebadge ${led.role}" title="${escAttr(t('pair.badge.title'))}">${led.role === 'reference' ? t('pair.ref') : t('pair.real')}</span>`
+      : '';
+    const pairBtn = paired
+      ? `<button class="led-pair is-paired" title="${escAttr(t('pair.unlink.title'))}" aria-label="${escAttr(t('pair.unlink.title'))}">⛓</button>`
+      : `<button class="led-pair ${isPairing ? 'is-active' : ''}" title="${escAttr(t('pair.link.title'))}" aria-label="${escAttr(t('pair.link.title'))}">🔗</button>`;
 
     li.innerHTML = `
       <span class="led-color" style="background:${led.color}"></span>
       <div style="flex:1;min-width:0">
-        <div class="led-name" title="${escHtml(led.name)}">${escHtml(led.name)}</div>
+        <div class="led-name" title="${escHtml(led.name)}">${escHtml(led.name)}${badge}</div>
         <div class="led-info">${led.realW}×${led.realH}mm · ${led.pixelW}×${led.pixelH}px</div>
       </div>
+      ${pairBtn}
       <button class="led-lock ${led.locked ? 'is-locked' : ''}" title="${escAttr(t('led.lock.title'))}" aria-label="${escAttr(t('led.lock.title'))}">
         ${_lockIcon(led.locked)}
       </button>
@@ -375,8 +401,14 @@ export class UI {
     `;
 
     li.addEventListener('click', (e) => {
-      if (e.target.closest('.led-remove') || e.target.closest('.led-lock')) return;
+      if (e.target.closest('.led-remove') || e.target.closest('.led-lock') || e.target.closest('.led-pair')) return;
       if (led.locked) return;
+
+      // In pairing mode, clicking another LED completes the pair.
+      if (this._pairingFrom && this._pairingFrom !== led.id) {
+        this._completePairing(led.id);
+        return;
+      }
 
       if (e.shiftKey && this._lastClickedLedId) {
         // Range-select between the last-clicked LED and this one.
@@ -415,7 +447,45 @@ export class UI {
       this.ledManager.remove(led.id);
     });
 
+    li.querySelector('.led-pair')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const { toast } = window.__app?.utils || {};
+      if (led.linkId) {
+        // Unpair.
+        window.__app?.undo?.pushSnapshot('unpair');
+        this.ledManager.unpairLed(led.id);
+        if (toast) toast(t('toast.unpaired'), 'info', 1800);
+        return;
+      }
+      if (this._pairingFrom === led.id) {
+        // Toggle off pairing mode.
+        this._pairingFrom = null;
+        this.renderLedList();
+        return;
+      }
+      if (this._pairingFrom && this._pairingFrom !== led.id) {
+        this._completePairing(led.id);
+        return;
+      }
+      // Start pairing from this LED.
+      this._pairingFrom = led.id;
+      this.renderLedList();
+      if (toast) toast(t('pair.prompt'), 'info', 4000);
+    });
+
     return li;
+  }
+
+  // Complete a pending pair: the first picked LED is the reference (flat copy),
+  // the second is the real stage panel that will mirror its mapping.
+  _completePairing(secondId) {
+    const firstId = this._pairingFrom;
+    this._pairingFrom = null;
+    if (!firstId || firstId === secondId) { this.renderLedList(); return; }
+    window.__app?.undo?.pushSnapshot('pair');
+    this.ledManager.pairLeds(firstId, secondId);
+    const { toast } = window.__app?.utils || {};
+    if (toast) toast(t('toast.paired'), 'success', 2500);
   }
 
   // ============ Properties panel ============

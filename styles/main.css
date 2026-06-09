@@ -730,6 +730,24 @@ code {
 .led-item .led-lock.is-locked { color: var(--warn); }
 .led-item .led-remove:hover { background: var(--danger); color: white; }
 
+/* Reference ↔ real pairing */
+.led-item .led-pair {
+  background: transparent; border: none; color: var(--muted);
+  cursor: pointer; padding: 3px 5px; border-radius: 5px; font-size: 11px;
+  display: inline-flex; align-items: center; transition: all 120ms; flex-shrink: 0;
+}
+.led-item .led-pair:hover { background: var(--sel-soft); color: var(--sel); }
+.led-item .led-pair.is-active { background: var(--accent-soft); color: var(--accent-2); }
+.led-item .led-pair.is-paired { color: var(--sel); }
+.led-item.pairing-src { outline: 1px dashed var(--accent); outline-offset: -1px; }
+.led-rolebadge {
+  margin-left: 6px; padding: 0 5px; border-radius: 4px;
+  font-size: 9px; font-weight: 700; letter-spacing: 0.02em;
+  vertical-align: middle; white-space: nowrap;
+}
+.led-rolebadge.reference { background: var(--sel-soft); color: var(--sel); }
+.led-rolebadge.real { background: var(--accent-soft); color: var(--accent-2); }
+
 .empty-state {
   text-align: center; color: var(--muted);
   padding: 28px 16px; font-size: 12px;

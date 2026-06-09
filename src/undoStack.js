@@ -97,6 +97,8 @@ export function _serializeLed(led) {
     hidden: led.hidden,
     group: led.group || '',
     locked: !!led.locked,
+    role: led.role,
+    linkId: led.linkId,
   };
 }
 

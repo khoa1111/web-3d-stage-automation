@@ -158,6 +158,8 @@ export class LedManager extends EventTarget {
   remove(id) {
     const led = this.leds.get(id);
     if (!led) return;
+    // Drop the pairing from this LED's partner so it doesn't dangle.
+    if (led.linkId) { const p = this.leds.get(led.linkId); this._clearLink(p); }
     led.restoreOriginalMaterial?.();
     this.leds.delete(id);
     if (led.meshUuid) this._byMesh.delete(led.meshUuid);
@@ -410,6 +412,78 @@ export class LedManager extends EventTarget {
     return touched;
   }
 
+  // ============ Reference ↔ real panel pairing ============
+  // A "reference" panel is a flat copy laid out for easy 2D mapping; its paired
+  // "real" panel sits at the true stage pose. The real panel borrows the
+  // reference's 2D mapping (map2d rect) + media so it paints correctly in 3D.
+
+  // Link a reference LED to a real LED (1:1). Clears any prior links on either
+  // end first, then copies the reference mapping onto the real panel.
+  pairLeds(refId, realId) {
+    const ref = this.leds.get(refId);
+    const real = this.leds.get(realId);
+    if (!ref || !real || ref.id === real.id) return false;
+    this.batch(() => {
+      this._clearLink(ref);
+      this._clearLink(real);
+      ref.role = 'reference'; ref.linkId = real.id;
+      real.role = 'real';     real.linkId = ref.id;
+      this._copyMapping(ref, real);
+      this._emit('change');
+    });
+    return true;
+  }
+
+  // Remove the pairing on `id` (and its partner). Roles are cleared on both.
+  unpairLed(id) {
+    const led = this.leds.get(id);
+    if (!led) return false;
+    this.batch(() => {
+      const partner = led.linkId ? this.leds.get(led.linkId) : null;
+      this._clearLink(led);
+      if (partner) this._clearLink(partner);
+      this._emit('change');
+    });
+    return true;
+  }
+
+  _clearLink(led) {
+    if (!led) return;
+    led.role = undefined;
+    led.linkId = undefined;
+  }
+
+  // The LED paired with `id`, or null.
+  getLink(id) {
+    const led = this.leds.get(id);
+    if (!led || !led.linkId) return null;
+    return this.leds.get(led.linkId) || null;
+  }
+
+  // Copy a reference panel's 2D mapping rect onto its real partner.
+  _copyMapping(ref, real) {
+    const m = ref.map2d;
+    real.map2d = { x: m.x, y: m.y, w: m.w, h: m.h, rotation: m.rotation || 0 };
+  }
+
+  // Re-apply every reference panel's 2D mapping to its real partner. Call after
+  // the reference layout changes (auto-align / 2D edit) or on load. Real panels
+  // paint with their own geometry, so copying the rect alone is sufficient.
+  applyReferenceMappings() {
+    let touched = false;
+    this.batch(() => {
+      for (const led of this.leds.values()) {
+        if (led.role !== 'real' || !led.linkId) continue;
+        const ref = this.leds.get(led.linkId);
+        if (!ref) continue;
+        this._copyMapping(ref, led);
+        touched = true;
+      }
+      if (touched) this._emit('change');
+    });
+    return touched;
+  }
+
   allLocked() {
     if (!this.leds.size) return false;
     for (const led of this.leds.values()) if (!led.locked) return false;
@@ -459,6 +533,7 @@ export class LedManager extends EventTarget {
     const groups = new Map();
     for (const led of this.leds.values()) {
       if (!led._mesh) continue; // skip orphans (stale world.*)
+      if (led.role === 'real') continue; // real panels mirror their reference, not auto-aligned
       const g = led.group || '';
       if (!groups.has(g)) groups.set(g, []);
       groups.get(g).push(led);
@@ -501,6 +576,8 @@ export class LedManager extends EventTarget {
       cursorY += blockH + GAP;
     }
 
+    // Propagate the freshly-aligned reference layout to any paired real panels.
+    this.applyReferenceMappings();
     this._emit('change');
     return report;
   }
@@ -635,6 +712,8 @@ export class LedManager extends EventTarget {
         map2d: l.map2d,
         group: l.group || '',
         locked: !!l.locked,
+        role: l.role,
+        linkId: l.linkId,
       })),
     };
   }
@@ -654,6 +733,9 @@ export class LedManager extends EventTarget {
       });
     }
 
+    // Map each item's original id → the live LED id, so reference↔real pairings
+    // survive even when add() assigns fresh ids to re-linked meshes.
+    const idRemap = new Map();
     for (const item of cfg.leds) {
       const mesh = byName.get(item.name);
       if (mesh) {
@@ -668,6 +750,7 @@ export class LedManager extends EventTarget {
           });
           this.updateMap2d(rec.id, item.map2d || {});
           this.rename(rec.id, item.name);
+          if (item.id) idRemap.set(item.id, rec.id);
         }
       } else {
         // No matching mesh – import as orphan (still drawable in 2D).
@@ -687,8 +770,22 @@ export class LedManager extends EventTarget {
           locked: !!item.locked,
           restoreOriginalMaterial: () => {},
         });
+        if (item.id) idRemap.set(item.id, id);
       }
     }
+
+    // Re-apply reference↔real pairings using the remapped ids.
+    for (const item of cfg.leds) {
+      if (!item.role || !item.linkId) continue;
+      const selfId = idRemap.get(item.id);
+      const partnerId = idRemap.get(item.linkId);
+      const led = selfId && this.leds.get(selfId);
+      if (led && partnerId && this.leds.has(partnerId)) {
+        led.role = item.role;
+        led.linkId = partnerId;
+      }
+    }
+    this.applyReferenceMappings();
     this._emit('change');
   }
 
