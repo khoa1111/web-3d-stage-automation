@@ -26,25 +26,30 @@ export default {
     const path = url.pathname;
     const m    = request.method;
 
-    // Admin auth gate. Sharing (publishing a project) no longer requires an
-    // admin login, so POST /api/saves, the availability probe, and PATCH (the
-    // enable-after-upload step) are public. The admin dashboard (listing every
-    // save) and stats stay protected. DELETE is allowed for anyone only on a
-    // still-disabled save (an upload rollback); deleting a live project needs
-    // an admin session. We only resolve the session for the routes that care,
-    // to avoid the cost on every static-asset request.
-    const isStatsGet = path === '/api/stats';
-    const isSavesGet = path === '/api/saves' && m === 'GET';
-    let delHit;
-    const isSaveDelete = !!(delHit = path.match(/^\/api\/saves\/([^/]+)$/)) && m === 'DELETE';
-    if (isStatsGet || isSavesGet || isSaveDelete) {
-      const isAdmin = !!(await getSession(request, env));
-      if (!isAdmin) {
-        if (isStatsGet || isSavesGet) return error('Unauthorized', 401);
-        if (isSaveDelete) {
-          const meta = await getMeta(env, delHit[1]);
-          if (meta && meta.enabled) return error('Unauthorized', 401);
-        }
+    // Auth gate. Two tiers: 'admin' (full access incl. the dashboard) and
+    // 'share' (publish-only — used by the Share button login). Publishing a
+    // project (POST /api/saves, PATCH to enable) needs any valid session; the
+    // admin dashboard (listing every save) and stats need an admin session.
+    // The availability probe stays public so the Share dialog's live name/slug
+    // hints work before the user signs in. DELETE: admin may delete anything,
+    // a share user only a still-disabled save (an upload rollback). The session
+    // is only resolved for these routes to avoid cost on static-asset requests.
+    const isStatsGet  = path === '/api/stats';
+    const isSavesGet  = path === '/api/saves' && m === 'GET';
+    const isSavesPost = path === '/api/saves' && m === 'POST';
+    let oneHit = path.match(/^\/api\/saves\/([^/]+)$/);
+    const isSavePatch  = !!oneHit && m === 'PATCH';
+    const isSaveDelete = !!oneHit && m === 'DELETE';
+    if (isStatsGet || isSavesGet || isSavesPost || isSavePatch || isSaveDelete) {
+      const session = await getSession(request, env);
+      const isAuthed = !!session;
+      const isAdmin  = session?.r === 'admin';
+      if ((isStatsGet || isSavesGet) && !isAdmin) return error('Unauthorized', 401);
+      if ((isSavesPost || isSavePatch) && !isAuthed) return error('Unauthorized', 401);
+      if (isSaveDelete && !isAdmin) {
+        if (!isAuthed) return error('Unauthorized', 401);
+        const meta = await getMeta(env, oneHit[1]);
+        if (meta && meta.enabled) return error('Unauthorized', 401);
       }
     }
 

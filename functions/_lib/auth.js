@@ -10,6 +10,13 @@ const enc = new TextEncoder();
 const SESSION_COOKIE = 'fs_admin';
 const SESSION_TTL_SEC = 60 * 60 * 8; // 8 hours
 
+// Default "share" tier credentials (can publish shared links but cannot access
+// the /admin dashboard). Overridable via the SHARE_USER / SHARE_PASSWORD_HASH
+// env vars. This is a deliberately low-trust, shared credential.
+export const DEFAULT_SHARE_USER = 'felic';
+export const DEFAULT_SHARE_PASSWORD_HASH =
+  'pbkdf2$100000$162294eb973332cf4ea49698cb89092f$5222bd7fce1f0a6bf4cc114e2db56a21e3a49d026134091087897238ca85a36e';
+
 function hex(buf) {
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
@@ -71,9 +78,10 @@ async function hmac(secret, data) {
   return b64urlEncode(new Uint8Array(sig));
 }
 
-// Issue a signed session token for the given user.
-export async function createToken(user, secret) {
-  const payload = { u: user, exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SEC };
+// Issue a signed session token for the given user. `role` is 'admin' (full
+// access incl. the dashboard) or 'share' (publish-only).
+export async function createToken(user, secret, role = 'admin') {
+  const payload = { u: user, r: role, exp: Math.floor(Date.now() / 1000) + SESSION_TTL_SEC };
   const body = b64urlEncode(enc.encode(JSON.stringify(payload)));
   const sig = await hmac(secret, body);
   return `${body}.${sig}`;

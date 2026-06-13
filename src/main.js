@@ -50,18 +50,13 @@ document.documentElement.setAttribute('lang', i18n.lang);
 i18n.applyTo(document);
 
 function refreshLangToggle() {
-  $('#lang-opt-vi')?.classList.toggle('is-active', i18n.lang === 'vi');
-  $('#lang-opt-en')?.classList.toggle('is-active', i18n.lang === 'en');
-  // Simplified Chinese is reachable via Ctrl+click; surface it on the toggle
-  // when active so the user can see which language is in effect.
-  const zhEl = $('#lang-opt-zh');
-  if (zhEl) zhEl.classList.toggle('is-active', i18n.lang === 'zh');
+  const isVi = i18n.lang === 'vi';
+  $('#lang-opt-vi')?.classList.toggle('is-active', isVi);
+  $('#lang-opt-en')?.classList.toggle('is-active', !isVi);
 }
 refreshLangToggle();
-$('#btn-lang').addEventListener('click', (e) => {
-  // Ctrl/Cmd-click switches to Simplified Chinese; a plain click toggles VI/EN.
-  if (e.ctrlKey || e.metaKey) i18n.setLang('zh');
-  else i18n.toggle();
+$('#btn-lang').addEventListener('click', () => {
+  i18n.toggle();
   refreshLangToggle();
   toast(t('toast.langChanged'), 'info', 1800);
   updateModeStatus();

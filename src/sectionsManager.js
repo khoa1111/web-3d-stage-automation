@@ -427,10 +427,29 @@ export class SectionsManager {
     const shared = this.isShared();
     const lockedSlug = this._sharedSlug;
 
-    // Publishing no longer needs an admin login.
+    // Publishing requires a sign-in. Skip the credential fields if a session is
+    // already active (admin or the share user).
+    let authed = false;
+    try {
+      const r = await fetch('/api/auth/me');
+      authed = r.ok && (await r.json()).authenticated;
+    } catch {}
+
     const thumb = (() => { try { return this.viewer.captureThumbnail?.(); } catch { return null; } })();
     const suggestName = shared ? '' : this._suggestName();
     const suggestSlug = shared ? lockedSlug : this._shareSlugify(suggestName);
+
+    const credBlock = (!authed && !shared) ? `
+          <div class="share-cred">
+            <label class="share-field">
+              <span>${this._txt('adv.user', 'Username')}</span>
+              <input id="share-user" type="text" autocomplete="username" />
+            </label>
+            <label class="share-field">
+              <span>${this._txt('adv.pass', 'Password')}</span>
+              <input id="share-pass" type="password" autocomplete="current-password" />
+            </label>
+          </div>` : '';
 
     const disAttr = shared ? 'disabled' : '';
     dlg.innerHTML = `
@@ -438,6 +457,7 @@ export class SectionsManager {
         <div class="dlg-header"><span>◆ ${this._txt('share.title', 'Share project')}</span></div>
         <div class="dlg-body share-body">
           ${shared ? `<p class="share-note">${this._txt('share.sharedNote', 'You are viewing a shared link. Only the access option can be changed here.')}</p>` : ''}
+          ${credBlock}
           <div class="share-grid">
             <div class="share-left ${shared ? 'is-disabled' : ''}">
               <label class="share-field">
@@ -459,7 +479,7 @@ export class SectionsManager {
             </div>
           </div>
           <fieldset class="share-access">
-            <legend>${this._txt('share.access', 'Access')}</legend>
+            <legend>${this._txt('share.permissions', 'Permissions')}</legend>
             <label class="share-radio"><input type="radio" name="share-access" value="view" checked />
               <span><b>${this._txt('share.view', 'View only')}</b></span></label>
             <label class="share-radio"><input type="radio" name="share-access" value="edit" />
@@ -469,6 +489,7 @@ export class SectionsManager {
             <span class="share-field-label">${this._txt('share.link', 'Sharable link')}</span>
             <code id="share-link-text"></code>
           </div>
+          <div class="share-error hidden" id="share-error"></div>
           <div class="share-progress hidden" id="share-progress">
             <div class="share-progress-row">
               <span class="inline-spinner"></span>
@@ -498,6 +519,16 @@ export class SectionsManager {
     const progressMsg = dlg.querySelector('#share-progress-msg');
     const barFill = dlg.querySelector('#share-bar-fill');
     const doneEl = dlg.querySelector('#share-done');
+    const errorEl = dlg.querySelector('#share-error');
+
+    // Show errors INSIDE the dialog (toasts render behind the modal's top
+    // layer, so they'd be hidden by the Share UI).
+    const showError = (msg) => {
+      if (!errorEl) return;
+      errorEl.textContent = msg || '';
+      errorEl.classList.toggle('hidden', !msg);
+    };
+    const clearError = () => showError('');
 
     const editable = () => dlg.querySelector('input[name="share-access"]:checked')?.value === 'edit';
     const currentSlug = () => (shared ? lockedSlug : (slugEl.value || '').trim().toLowerCase());
@@ -568,6 +599,7 @@ export class SectionsManager {
       const name = (nameEl.value || '').trim();
       const slug = currentSlug();
 
+      clearError();
       copyBtn.disabled = true; cancelBtn.disabled = true;
       // Lock down inputs while uploading.
       dlg.querySelectorAll('input').forEach((el) => { el.disabled = true; });
@@ -577,7 +609,30 @@ export class SectionsManager {
         if (typeof frac === 'number') barFill.style.width = `${Math.round(frac * 100)}%`;
       };
 
+      const unlock = () => {
+        progress.classList.add('hidden');
+        copyBtn.disabled = false; cancelBtn.disabled = false;
+        dlg.querySelectorAll('input').forEach((el) => { el.disabled = false; });
+      };
+
       try {
+        // Sign in first when there's no active session (the share login).
+        if (!authed) {
+          setProg(this._txt('adv.authing', 'Signing in…'), 0.02);
+          const user = dlg.querySelector('#share-user')?.value;
+          const password = dlg.querySelector('#share-pass')?.value;
+          const lr = await fetch('/api/auth/login', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ user, password }),
+          });
+          if (!lr.ok) {
+            unlock();
+            showError(this._txt('adv.authFailed', 'Login failed. Check the username and password.'));
+            return;
+          }
+          authed = true;
+        }
+
         await this._publish(name, slug, setProg, { thumb });
         setProg(this._txt('adv.finalizing', 'Finalizing…'), 1);
 
@@ -592,10 +647,8 @@ export class SectionsManager {
         // option, per the share flow.
         setTimeout(() => { location.href = this._shareLink(slug, true); }, 1200);
       } catch (e) {
-        progress.classList.add('hidden');
-        copyBtn.disabled = false; cancelBtn.disabled = false;
-        dlg.querySelectorAll('input').forEach((el) => { el.disabled = false; });
-        toast(this._publishError(e), 'error', 7000);
+        unlock();
+        showError(this._publishError(e));
       }
     });
 

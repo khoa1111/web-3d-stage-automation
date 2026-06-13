@@ -72,12 +72,14 @@ function setBtnLoading(btn, loading, busyLabel) {
 // ---- Auth gate ----
 
 async function boot() {
-  let authed = false;
+  let isAdmin = false;
   try {
     const r = await api('/api/auth/me');
-    authed = r.ok && (await r.json()).authenticated;
+    const me = r.ok ? await r.json() : {};
+    // The dashboard is admin-only; a 'share' tier session cannot open it.
+    isAdmin = !!me.authenticated && me.role === 'admin';
   } catch {}
-  if (authed) showPanel();
+  if (isAdmin) showPanel();
   else showLogin();
 }
 
@@ -109,6 +111,14 @@ $('#login-btn').addEventListener('click', async () => {
       $('#login-err').textContent = r.status === 401
         ? 'Invalid username or password.'
         : `Sign in failed (HTTP ${r.status}).`;
+      return;
+    }
+    // A valid login that isn't admin tier (e.g. the share user) cannot use the
+    // dashboard. Reject it here so the panel never flashes.
+    const data = await r.json().catch(() => ({}));
+    if (data.role !== 'admin') {
+      await api('/api/auth/logout', { method: 'POST' }).catch(() => {});
+      $('#login-err').textContent = 'This account cannot access the admin dashboard.';
       return;
     }
     showPanel();

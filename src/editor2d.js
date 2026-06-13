@@ -61,6 +61,7 @@ export class Editor2D extends EventTarget {
 
     this._video = null;
     this._rafHandle = 0;
+    this._rvfcHandle = 0; // requestVideoFrameCallback id (smooth video redraw)
 
     // Tools / render modes.
     this._tool = 'select';            // 'select' | 'pan' | 'mapled'
@@ -1011,17 +1012,39 @@ export class Editor2D extends EventTarget {
   }
 
   // ============ Video loop ============
+  // Only the 2D canvas needs a per-frame redraw here. The 3D overlay uses a
+  // VideoTexture that updates itself on the 3D render loop, so we must NOT fire
+  // mapled-changed every frame (that would rebuild the overlay mask + placement
+  // on every tick).
   _startVideoLoop() {
-    if (this._rafHandle) return;
+    if (this._rafHandle || this._rvfcHandle) return;
+    const v = this._video;
+    if (!v) return;
+
+    // Prefer requestVideoFrameCallback: it fires exactly once per decoded video
+    // frame, matching the source's true cadence (no duplicate or dropped
+    // frames). This makes 2D playback as smooth as the GPU VideoTexture used in
+    // the 3D view, and only redraws when a new frame is actually available.
+    if (typeof v.requestVideoFrameCallback === 'function') {
+      const onFrame = () => {
+        const cur = this._video;
+        if (!cur || cur.paused || cur.ended || typeof cur.requestVideoFrameCallback !== 'function') {
+          this._rvfcHandle = 0;
+          return;
+        }
+        this.render();
+        this._rvfcHandle = cur.requestVideoFrameCallback(onFrame);
+      };
+      this._rvfcHandle = v.requestVideoFrameCallback(onFrame);
+      return;
+    }
+
+    // Fallback: rAF (redraws at the display rate).
     const tick = () => {
       if (!this._video || this._video.paused || this._video.ended) {
         this._rafHandle = 0;
         return;
       }
-      // Only the 2D canvas needs a per-frame redraw here. The 3D overlay uses a
-      // VideoTexture that updates itself on the 3D render loop, so we must NOT
-      // fire mapled-changed every frame (that would rebuild the overlay mask +
-      // placement on every tick).
       this.render();
       this._rafHandle = requestAnimationFrame(tick);
     };
@@ -1030,6 +1053,10 @@ export class Editor2D extends EventTarget {
   _stopVideoLoop() {
     if (this._rafHandle) cancelAnimationFrame(this._rafHandle);
     this._rafHandle = 0;
+    if (this._rvfcHandle && this._video && typeof this._video.cancelVideoFrameCallback === 'function') {
+      try { this._video.cancelVideoFrameCallback(this._rvfcHandle); } catch {}
+    }
+    this._rvfcHandle = 0;
   }
 
   _emitMapledChanged() {
