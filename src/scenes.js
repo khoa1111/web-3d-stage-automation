@@ -12,18 +12,24 @@
 import { Editor2D, stopLiveStream } from './editor2d.js';
 
 export class SceneManager extends EventTarget {
-  constructor(editor, { container, onApply } = {}) {
+  constructor(editor, { container, containers, onApply } = {}) {
     super();
     this.editor = editor;
     this.onApply = onApply || (() => {});
-    this.container = container || document.getElementById('view-3d');
+    // The HUD is rendered into every container so the scene picker + master
+    // audio control are available in both the 3D view and the 2D mapping view.
+    this.containers = containers
+      || [container || document.getElementById('view-3d'), document.getElementById('view-2d')].filter(Boolean);
 
     /** @type {Array<{ name: string, groups: Map }>} */
     this.scenes = [{ name: 'Scene 01', groups: editor.getGroupsMap() }];
     this.current = 0;
 
-    this._buildHud();
+    /** @type {Array<{hud:HTMLElement, menu:HTMLElement, nameEl:HTMLElement, audioBtn:HTMLElement, vol:HTMLInputElement}>} */
+    this._huds = [];
+    for (const c of this.containers) this._buildHud(c);
     this._render();
+    this._renderAudio();
   }
 
   // ---- public API ----
@@ -83,7 +89,7 @@ export class SceneManager extends EventTarget {
   }
 
   // ---- HUD ----
-  _buildHud() {
+  _buildHud(container) {
     const hud = document.createElement('div');
     hud.className = 'scene-hud';
     hud.innerHTML = `
@@ -103,62 +109,129 @@ export class SceneManager extends EventTarget {
       <button class="scene-btn scene-add" title="Add scene (copy current)" aria-label="Add scene">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
       </button>
+      <span class="scene-sep"></span>
+      <div class="master-audio-wrap">
+        <button class="master-audio-btn" title="Master audio" aria-label="Master audio"></button>
+        <div class="master-audio-vol">
+          <input type="range" min="0" max="100" value="100" aria-label="Master volume" />
+        </div>
+      </div>
     `;
-    this.container.appendChild(hud);
-    this.hud = hud;
-    this._menu = hud.querySelector('.scene-menu');
-    this._nameEl = hud.querySelector('.scene-current-name');
+    container.appendChild(hud);
+
+    const entry = {
+      hud,
+      menu:    hud.querySelector('.scene-menu'),
+      nameEl:  hud.querySelector('.scene-current-name'),
+      audioBtn: hud.querySelector('.master-audio-btn'),
+      vol:     hud.querySelector('.master-audio-vol input'),
+    };
+    this._huds.push(entry);
 
     hud.querySelector('.scene-prev').addEventListener('click', () => this.prev());
     hud.querySelector('.scene-next').addEventListener('click', () => this.next());
     hud.querySelector('.scene-add').addEventListener('click', () => this.addScene());
     hud.querySelector('.scene-current').addEventListener('click', (e) => {
       e.stopPropagation();
-      this._menu.classList.toggle('hidden');
-      if (!this._menu.classList.contains('hidden')) this._renderMenu();
+      const wasHidden = entry.menu.classList.contains('hidden');
+      this._closeMenus();
+      if (wasHidden) { entry.menu.classList.remove('hidden'); this._renderMenu(); }
     });
-    // Close the menu when clicking elsewhere.
-    document.addEventListener('click', () => this._menu.classList.add('hidden'));
+
+    // Master audio: click toggles on/off; the volume slider lives in a popover
+    // revealed on hover. Default is on at 100%.
+    entry.audioBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.editor.setMasterAudio(!this.editor.getMasterAudio());
+      this._renderAudio();
+    });
+    // Remember the level when a slider drag begins, so dragging to 0 restores
+    // the pre-drag level (not the tiny value just before 0) when re-enabled.
+    let volDragStart = null;
+    entry.vol.addEventListener('pointerdown', () => {
+      const on = this.editor.getMasterAudio?.();
+      const v = this.editor.getMasterVolume?.() ?? 1;
+      volDragStart = (on && v > 0) ? v : null;
+    });
+    const endVolDrag = () => { volDragStart = null; };
+    entry.vol.addEventListener('pointerup', endVolDrag);
+    entry.vol.addEventListener('pointercancel', endVolDrag);
+    entry.vol.addEventListener('input', (e) => {
+      const val = (+e.target.value || 0) / 100;
+      // 0 mutes (icon → off) but keeps the level; >0 sets it and turns on.
+      if (val <= 0) this.editor.muteMasterKeeping?.(volDragStart);
+      else this.editor.setMasterVolume(val);
+      this._renderAudio();
+    });
+
+    // Close the scene menu when clicking elsewhere.
+    document.addEventListener('click', () => this._closeMenus());
+  }
+
+  _closeMenus() {
+    for (const h of this._huds) h.menu.classList.add('hidden');
   }
 
   _renderMenu() {
-    this._menu.innerHTML = '';
-    this.scenes.forEach((s, i) => {
-      const li = document.createElement('li');
-      li.className = 'scene-menu-item' + (i === this.current ? ' active' : '');
+    for (const h of this._huds) {
+      if (h.menu.classList.contains('hidden')) continue;
+      h.menu.innerHTML = '';
+      this.scenes.forEach((s, i) => {
+        const li = document.createElement('li');
+        li.className = 'scene-menu-item' + (i === this.current ? ' active' : '');
 
-      const name = document.createElement('span');
-      name.className = 'scene-menu-name';
-      name.textContent = s.name;
-      name.addEventListener('click', (e) => { e.stopPropagation(); this._menu.classList.add('hidden'); this.go(i); });
-      li.appendChild(name);
+        const name = document.createElement('span');
+        name.className = 'scene-menu-name';
+        name.textContent = s.name;
+        name.addEventListener('click', (e) => { e.stopPropagation(); this._closeMenus(); this.go(i); });
+        li.appendChild(name);
 
-      // Per-scene delete. Hidden when only one scene remains (and in viewer mode
-      // via CSS), since a project always keeps at least one scene.
-      if (this.scenes.length > 1) {
-        const rm = document.createElement('button');
-        rm.className = 'scene-remove';
-        rm.title = 'Remove scene';
-        rm.setAttribute('aria-label', 'Remove scene');
-        rm.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
-        rm.addEventListener('click', (e) => {
-          e.stopPropagation();
-          this.removeScene(i);
-          if (this.scenes.length > 1) this._renderMenu();
-          else this._menu.classList.add('hidden');
-        });
-        li.appendChild(rm);
-      }
+        // Per-scene delete. Hidden when only one scene remains (and in viewer
+        // mode via CSS), since a project always keeps at least one scene.
+        if (this.scenes.length > 1) {
+          const rm = document.createElement('button');
+          rm.className = 'scene-remove';
+          rm.title = 'Remove scene';
+          rm.setAttribute('aria-label', 'Remove scene');
+          rm.innerHTML = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+          rm.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this.removeScene(i);
+            if (this.scenes.length > 1) this._renderMenu();
+            else this._closeMenus();
+          });
+          li.appendChild(rm);
+        }
 
-      this._menu.appendChild(li);
-    });
+        h.menu.appendChild(li);
+      });
+    }
+  }
+
+  // Reflect master-audio on/off + volume across every HUD's button + slider.
+  // When off, the slider reads 0; turning the icon back on restores the
+  // remembered level (masterVolume), so the slider jumps back to it.
+  _renderAudio() {
+    const on = this.editor.getMasterAudio?.() ?? true;
+    const vol = on ? Math.round((this.editor.getMasterVolume?.() ?? 1) * 100) : 0;
+    for (const h of this._huds) {
+      h.audioBtn.classList.toggle('is-off', !on);
+      h.audioBtn.title = on ? 'Master audio (on)' : 'Master audio (off)';
+      h.audioBtn.innerHTML = on ? AUDIO_ON_ICON : AUDIO_OFF_ICON;
+      if (document.activeElement !== h.vol) h.vol.value = String(vol);
+    }
   }
 
   _render() {
-    if (this._nameEl) this._nameEl.textContent = this.currentScene.name;
-    const prevBtn = this.hud?.querySelector('.scene-prev');
-    const nextBtn = this.hud?.querySelector('.scene-next');
-    if (prevBtn) prevBtn.disabled = this.current === 0;
-    if (nextBtn) nextBtn.disabled = this.current === this.scenes.length - 1;
+    for (const h of this._huds) {
+      h.nameEl.textContent = this.currentScene.name;
+      const prevBtn = h.hud.querySelector('.scene-prev');
+      const nextBtn = h.hud.querySelector('.scene-next');
+      if (prevBtn) prevBtn.disabled = this.current === 0;
+      if (nextBtn) nextBtn.disabled = this.current === this.scenes.length - 1;
+    }
   }
 }
+
+const AUDIO_ON_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>';
+const AUDIO_OFF_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>';

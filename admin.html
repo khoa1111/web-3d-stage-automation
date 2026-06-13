@@ -10,6 +10,9 @@
   <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Condensed:wght@600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="./styles/main.css" />
   <style>
+    /* main.css locks html/body to overflow:hidden for the editor; the admin
+       page is a normal document, so allow it to scroll. */
+    html, body { height: auto; overflow: visible; overflow-y: auto; }
     body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--font-sans); }
     .admin-wrap { max-width: 1040px; margin: 0 auto; padding: 28px 20px 80px; }
     .admin-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
@@ -42,6 +45,59 @@
     .hidden { display: none !important; }
     .login-box { max-width: 360px; margin: 80px auto; }
     .err { color: #ec8a8a; font-size: 12px; min-height: 16px; }
+
+    /* Storage usage bar */
+    .storage { margin-top: 18px; }
+    .storage-head { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 6px; }
+    .storage-head .used { color: var(--text); font-weight: 600; }
+    .storage-bar { height: 10px; background: rgba(0,0,0,.3); border-radius: 999px; overflow: hidden; }
+    .storage-bar-fill { height: 100%; width: 0%; border-radius: 999px; background: var(--accent); transition: width 250ms ease; }
+    .storage-bar-fill.warn { background: var(--warn, #c9892d); }
+    .storage-bar-fill.full { background: var(--danger, #c83b3b); }
+
+    /* Project thumbnail */
+    .thumb-cell { width: 64px; }
+    .proj-thumb {
+      width: 56px; height: 36px; object-fit: cover; border-radius: 4px;
+      border: 1px solid var(--border); background: #0a0f1d; display: block;
+    }
+    .proj-thumb-empty {
+      width: 56px; height: 36px; border-radius: 4px; border: 1px solid var(--border);
+      background: rgba(0,0,0,.25); display: flex; align-items: center; justify-content: center;
+      color: var(--muted); font-size: 9px;
+    }
+
+    /* Retention name colouring */
+    td .proj-name-cell { display: inline-block; }
+    td .proj-name-cell.warn-orange { color: #e8902c; font-weight: 600; cursor: help; }
+    td .proj-name-cell.warn-red { color: #ec5a5a; font-weight: 700; cursor: help; }
+
+    /* Icon action buttons */
+    .row-actions .icon-btn {
+      width: 28px; height: 28px; padding: 0; display: inline-flex;
+      align-items: center; justify-content: center; border-radius: 6px;
+      background: rgba(255,255,255,.04); border: 1px solid var(--border-md);
+      color: var(--text-2); cursor: pointer; transition: all 120ms;
+    }
+    .row-actions .icon-btn svg { width: 14px; height: 14px; }
+    .row-actions .icon-btn:hover { background: rgba(255,255,255,.10); color: var(--text); }
+    .row-actions .icon-btn.danger:hover { color: #ec5a5a; border-color: rgba(200,59,59,.4); }
+
+    /* Chart hover tooltip */
+    .chart-wrap { position: relative; }
+    .chart-tip {
+      position: absolute; pointer-events: none; z-index: 5;
+      background: var(--bg-chrome, rgba(14,17,48,.96)); border: 1px solid var(--border-md);
+      border-radius: 6px; padding: 8px 10px; font-size: 11px; min-width: 140px;
+      box-shadow: 0 8px 24px rgba(0,0,0,.4); transform: translate(-50%, -100%);
+      transition: opacity 80ms;
+    }
+    .chart-tip.hidden { display: none; }
+    .chart-tip .tip-day { font-weight: 700; margin-bottom: 4px; }
+    .chart-tip .tip-total { color: var(--accent-2, #ff7a45); margin-bottom: 4px; }
+    .chart-tip .tip-row { display: flex; justify-content: space-between; gap: 12px; color: var(--muted); }
+    .chart-tip .tip-row b { color: var(--text); font-weight: 600; }
+    .chart-cursor { stroke: rgba(234,95,40,.5); stroke-width: 1; }
   </style>
 </head>
 <body>
@@ -70,15 +126,25 @@
         <div class="stat"><div class="n" id="stat-saves">–</div><div class="l">Saves</div></div>
         <div class="stat"><div class="n" id="stat-views">–</div><div class="l">Total views</div></div>
       </div>
-      <svg class="chart" id="chart" viewBox="0 0 600 140" preserveAspectRatio="none"></svg>
-      <div class="muted" style="font-size:11px">Views per day (last 30 days)</div>
+      <div class="storage">
+        <div class="storage-head">
+          <span>Storage</span>
+          <span><span class="used" id="storage-used">–</span> / <span id="storage-cap">10 GB</span></span>
+        </div>
+        <div class="storage-bar"><div class="storage-bar-fill" id="storage-fill"></div></div>
+      </div>
+      <div class="chart-wrap">
+        <svg class="chart" id="chart" viewBox="0 0 600 140" preserveAspectRatio="none"></svg>
+        <div class="chart-tip hidden" id="chart-tip"></div>
+      </div>
+      <div class="muted" style="font-size:11px">Views per day (last 30 days) — hover a point for the breakdown</div>
     </div>
 
     <div class="card">
       <h2>Saved projects</h2>
       <table>
         <thead>
-          <tr><th>Slug</th><th>Name</th><th>Status</th><th>Size</th><th>Views</th><th>Updated</th><th></th></tr>
+          <tr><th>Preview</th><th>Slug</th><th>Name</th><th>Status</th><th>Size</th><th>Views</th><th>Updated</th><th>Last access</th><th></th></tr>
         </thead>
         <tbody id="saves-body"></tbody>
       </table>

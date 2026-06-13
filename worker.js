@@ -12,20 +12,32 @@
 import { handleLogin }  from './functions/api/auth/login.js';
 import { handleLogout } from './functions/api/auth/logout.js';
 import { handleMe }     from './functions/api/auth/me.js';
-import { handleSavesList, handleSavesCreate } from './functions/api/saves/index.js';
+import { handleSavesList, handleSavesCreate, handleSavesCheck } from './functions/api/saves/index.js';
 import { handleSaveGet, handleSavePatch, handleSaveDelete } from './functions/api/saves/[slug].js';
 import { handleAsset }  from './functions/api/saves/[slug]/asset/[key].js';
 import { handleStats }  from './functions/api/stats.js';
 import { getSession }   from './functions/_lib/auth.js';
 import { error, isValidSlug } from './functions/_lib/util.js';
-import { getMeta } from './functions/_lib/meta.js';
+import { getMeta, purgeExpired } from './functions/_lib/meta.js';
 
-// Routes that require a valid admin session cookie.
-function isAdminRoute(method, path) {
-  if (path === '/api/stats') return true;
-  if (path === '/api/saves') return method === 'GET' || method === 'POST';
-  if (/^\/api\/saves\/[^/]+$/.test(path)) return method === 'PATCH' || method === 'DELETE';
-  return false;
+// Serve a static asset, adding cache headers. Long-lived immutable media
+// (fonts, images, icons, models under /assets) caches for a week; app code
+// (/src, /styles) is served with revalidation so a deploy is picked up promptly
+// (the ASSETS binding already sends ETags, so repeat visits get cheap 304s).
+async function serveStatic(request, env) {
+  const res = await env.ASSETS.fetch(request);
+  if (!res.ok || request.method !== 'GET') return res;
+  const p = new URL(request.url).pathname;
+  let cc = null;
+  if (/^\/assets\//.test(p) || /\.(woff2?|ttf|otf|png|jpe?g|gif|svg|webp|ico|glb|gltf)$/i.test(p)) {
+    cc = 'public, max-age=604800';                 // 7 days, static media
+  } else if (/\.(js|mjs|css)$/i.test(p)) {
+    cc = 'public, max-age=0, must-revalidate';     // app code: revalidate via ETag
+  }
+  if (!cc) return res;
+  const headers = new Headers(res.headers);
+  headers.set('cache-control', cc);
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
 }
 
 export default {
@@ -34,10 +46,31 @@ export default {
     const path = url.pathname;
     const m    = request.method;
 
-    // Admin auth gate.
-    if (isAdminRoute(m, path)) {
+    // Auth gate. Two tiers: 'admin' (full access incl. the dashboard) and
+    // 'share' (publish-only — used by the Share button login). Publishing a
+    // project (POST /api/saves, PATCH to enable) needs any valid session; the
+    // admin dashboard (listing every save) and stats need an admin session.
+    // The availability probe stays public so the Share dialog's live name/slug
+    // hints work before the user signs in. DELETE: admin may delete anything,
+    // a share user only a still-disabled save (an upload rollback). The session
+    // is only resolved for these routes to avoid cost on static-asset requests.
+    const isStatsGet  = path === '/api/stats';
+    const isSavesGet  = path === '/api/saves' && m === 'GET';
+    const isSavesPost = path === '/api/saves' && m === 'POST';
+    let oneHit = path.match(/^\/api\/saves\/([^/]+)$/);
+    const isSavePatch  = !!oneHit && m === 'PATCH';
+    const isSaveDelete = !!oneHit && m === 'DELETE';
+    if (isStatsGet || isSavesGet || isSavesPost || isSavePatch || isSaveDelete) {
       const session = await getSession(request, env);
-      if (!session) return error('Unauthorized', 401);
+      const isAuthed = !!session;
+      const isAdmin  = session?.r === 'admin';
+      if ((isStatsGet || isSavesGet) && !isAdmin) return error('Unauthorized', 401);
+      if ((isSavesPost || isSavePatch) && !isAuthed) return error('Unauthorized', 401);
+      if (isSaveDelete && !isAdmin) {
+        if (!isAuthed) return error('Unauthorized', 401);
+        const meta = await getMeta(env, oneHit[1]);
+        if (meta && meta.enabled) return error('Unauthorized', 401);
+      }
     }
 
     // ---- Auth ----
@@ -49,7 +82,8 @@ export default {
     if (path === '/api/stats' && m === 'GET') return handleStats(env);
 
     // ---- Saves collection ----
-    if (path === '/api/saves' && m === 'GET')  return handleSavesList(env);
+    if (path === '/api/saves/check' && m === 'GET') return handleSavesCheck(request, env);
+    if (path === '/api/saves' && m === 'GET')  return handleSavesList(env, ctx);
     if (path === '/api/saves' && m === 'POST') return handleSavesCreate(request, env);
 
     // ---- Single save ----
@@ -81,6 +115,13 @@ export default {
     }
 
     // ---- Static assets (catch-all) ----
-    return env.ASSETS.fetch(request);
+    return serveStatic(request, env);
+  },
+
+  // Cron entry point: remove projects that have been inactive past the
+  // retention window (3 months) along with their stored data. Configure the
+  // schedule in wrangler.jsonc ([triggers].crons).
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(purgeExpired(env).catch(() => {}));
   },
 };

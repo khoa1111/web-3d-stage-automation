@@ -22,5 +22,10 @@
       "binding": "BUCKET",
       "bucket_name": "stage-assets"
     }
-  ]
+  ],
+  // Daily sweep that auto-deletes projects inactive for the retention window
+  // (3 months) and removes their stored data. See worker.js `scheduled`.
+  "triggers": {
+    "crons": ["0 4 * * *"]
+  }
 }

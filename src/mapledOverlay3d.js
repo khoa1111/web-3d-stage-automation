@@ -26,9 +26,10 @@ import * as THREE from 'three';
 // Resolution of the mask canvas. Lower = smaller texture upload, less RAM,
 // negligible visible difference because the mask is binary (1 = visible,
 // 0 = transparent) and the rects are large relative to the canvas. We don't
-// follow the source image resolution — that just wastes memory.
-const MASK_W = 1024;
-const MASK_H = 1024;
+// follow the source image resolution — that just wastes memory. 512² halves
+// the per-group upload/RAM vs 1024² with no visible difference on these rects.
+const MASK_W = 512;
+const MASK_H = 512;
 
 const VERT = /* glsl */ `
   varying vec2 vUv;
@@ -135,7 +136,7 @@ export class MapledOverlay3D {
       // A single LED that isn't split into modules may be a curved / freeform
       // object — wrap the image onto its actual surface instead of a flat plane.
       if (leds.length === 1 && leds[0]._mesh) {
-        this._applyConformingGeometry(entry, leds[0]._mesh, placement);
+        this._applyConformingGeometry(entry, leds[0]._mesh, placement, cur);
         m.position.set(0, 0, 0);
         m.quaternion.identity();
         m.scale.set(1, 1, 1);
@@ -222,10 +223,19 @@ export class MapledOverlay3D {
     return entry;
   }
 
-  // Restore the shared flat plane geometry (multi-module groups).
+  // Restore the shared flat plane geometry (multi-module groups). A flat plane
+  // has no self-occlusion, so it keeps depthWrite off and always draws on top.
   _applyPlaneGeometry(entry) {
+    if (entry.material.depthWrite) {
+      entry.material.depthWrite = false;
+      entry.material.needsUpdate = true;
+    }
     if (entry.geomKind === 'plane') return;
     entry.mesh.geometry?.dispose?.();
+    // The disposed geometry may be the cached conform geometry — drop the cache
+    // so a later switch back to conform rebuilds it instead of reusing a freed
+    // buffer.
+    entry._conformCache = null;
     entry.mesh.geometry = new THREE.PlaneGeometry(1, 1);
     entry.geomKind = 'plane';
   }
@@ -233,27 +243,81 @@ export class MapledOverlay3D {
   // Wrap the image onto the LED mesh's real surface: clone the geometry into
   // world space and bake planar UVs that match how the flat plane would have
   // mapped the image (so orientation is identical, just conformed to shape).
-  _applyConformingGeometry(entry, srcMesh, placement) {
-    srcMesh.updateWorldMatrix(true, false);
-    const geo = srcMesh.geometry.clone();
-    geo.applyMatrix4(srcMesh.matrixWorld); // → world space
-
-    const pos = geo.attributes.position;
-    const { worldU, worldV, worldN, position: planePos, width, height } = placement;
-    const uv = new Float32Array(pos.count * 2);
-    const tmp = new THREE.Vector3();
-    for (let i = 0; i < pos.count; i++) {
-      tmp.fromBufferAttribute(pos, i).sub(planePos);
-      uv[i * 2]     = tmp.dot(worldU) / width + 0.5;
-      uv[i * 2 + 1] = tmp.dot(worldV) / height + 0.5;
+  //
+  // When the group opts into "use model UVW" (cur.useModelUVW) AND the imported
+  // mesh actually carries a UV channel, keep those original coordinates instead
+  // of the planar projection — the texture then follows the model's own unwrap.
+  _applyConformingGeometry(entry, srcMesh, placement, cur = null) {
+    // The world-space cloned geometry only depends on the source mesh (LEDs
+    // don't move in this app), so cache it and reuse across refreshes instead of
+    // re-cloning + re-uploading on every mapled drag/scale tween — the dominant
+    // cost for high-poly freeform LEDs. Only the planar UVs (which follow the
+    // mapled placement) are recomputed; model-UV mode is fully static.
+    let cache = entry._conformCache;
+    if (!cache || cache.meshUuid !== srcMesh.uuid || !cache.geo) {
+      srcMesh.updateWorldMatrix(true, false);
+      const geo = srcMesh.geometry.clone();
+      geo.applyMatrix4(srcMesh.matrixWorld); // → world space
+      // Nudge toward the front a hair so it doesn't z-fight neighbouring faces.
+      // (Along the normal, so it doesn't affect the planar UV projection below.)
+      const { worldN } = placement;
+      geo.translate(worldN.x * 0.002, worldN.y * 0.002, worldN.z * 0.002);
+      const modelUV = geo.getAttribute('uv');
+      cache = {
+        meshUuid: srcMesh.uuid,
+        geo,
+        modelUV: modelUV ? modelUV.array.slice() : null, // model's own UVs (static)
+        uvMode: null,
+      };
+      entry._conformCache = cache;
+      if (entry.mesh.geometry !== geo) { entry.mesh.geometry?.dispose?.(); entry.mesh.geometry = geo; }
+    } else if (entry.mesh.geometry !== cache.geo) {
+      entry.mesh.geometry?.dispose?.();
+      entry.mesh.geometry = cache.geo;
     }
-    geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-    // Nudge slightly toward the front so it doesn't z-fight neighbouring faces.
-    geo.translate(worldN.x * 0.002, worldN.y * 0.002, worldN.z * 0.002);
 
-    entry.mesh.geometry?.dispose?.();
-    entry.mesh.geometry = geo;
+    const geo = cache.geo;
+    const wantModel = !!cur?.useModelUVW && !!cache.modelUV;
+
+    if (wantModel) {
+      // Model's own UV unwrap — independent of the mapled placement, set once.
+      if (cache.uvMode !== 'model') {
+        geo.setAttribute('uv', new THREE.BufferAttribute(cache.modelUV.slice(), 2));
+        cache.uvMode = 'model';
+      }
+    } else {
+      // Planar projection follows the mapled placement → recompute the UV
+      // attribute only (positions/index stay cached on the GPU).
+      const pos = geo.attributes.position;
+      const { worldU, worldV, position: planePos, width, height } = placement;
+      let uvAttr = geo.getAttribute('uv');
+      if (!uvAttr || uvAttr.count !== pos.count) {
+        uvAttr = new THREE.BufferAttribute(new Float32Array(pos.count * 2), 2);
+        geo.setAttribute('uv', uvAttr);
+      }
+      const uv = uvAttr.array;
+      const tmp = new THREE.Vector3();
+      for (let i = 0; i < pos.count; i++) {
+        tmp.fromBufferAttribute(pos, i).sub(planePos);
+        uv[i * 2]     = tmp.dot(worldU) / width + 0.5;
+        uv[i * 2 + 1] = tmp.dot(worldV) / height + 0.5;
+      }
+      uvAttr.needsUpdate = true;
+      cache.uvMode = 'planar';
+    }
+
     entry.geomKind = 'conform';
+    entry.conformUV = wantModel ? 'model' : 'planar';
+
+    // A single freeform/curved object can wrap around so that its far-side
+    // polygons sit behind the near ones. With depthWrite off they bleed through
+    // the front. Enable depth writing for conforming geometry so the nearest
+    // surface occludes the back faces (masked-out fragments discard, so they
+    // never write depth). Kept DoubleSide to tolerate inverted normals.
+    if (!entry.material.depthWrite) {
+      entry.material.depthWrite = true;
+      entry.material.needsUpdate = true;
+    }
   }
 
   _updateSourceTexture(entry, src) {

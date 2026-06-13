@@ -3,7 +3,10 @@
 // DELETE /api/saves/:slug   admin: remove R2 objects + meta
 
 import { json, error, isValidSlug, nowIso, objectKey } from '../../_lib/util.js';
-import { getMeta, putMeta, trackView } from '../../_lib/meta.js';
+import {
+  getMeta, putMeta, trackView, deleteSaveData,
+  setSavesIndexEntry, removeSavesIndexEntry,
+} from '../../_lib/meta.js';
 
 function withAssetUrls(snap, slug) {
   const a = snap.assets;
@@ -77,13 +80,18 @@ export async function handleSavePatch(request, env, slug) {
   const name    = body.name    != null ? String(body.name).trim() : null;
   const enabled = body.enabled != null ? (body.enabled ? 1 : 0)  : null;
 
-  await putMeta(env, targetSlug, {
+  const updated = {
     ...meta,
     slug:       targetSlug,
     name:       name    != null ? name    : meta.name,
     enabled:    enabled != null ? enabled : meta.enabled,
     updated_at: ts,
-  });
+  };
+  await putMeta(env, targetSlug, updated);
+
+  // Keep the aggregate index in sync (handles enable/disable, rename, re-slug).
+  if (targetSlug !== slug) await removeSavesIndexEntry(env, slug);
+  await setSavesIndexEntry(env, targetSlug, updated);
 
   return json({ ok: true, slug: targetSlug });
 }
@@ -93,8 +101,7 @@ export async function handleSaveDelete(env, slug) {
   const meta = await getMeta(env, slug);
   if (!meta) return error('Not found', 404);
 
-  const listed = await env.BUCKET.list({ prefix: `saves/${slug}/` });
-  for (const o of listed.objects) await env.BUCKET.delete(o.key);
+  await deleteSaveData(env, slug);
 
   return json({ ok: true });
 }

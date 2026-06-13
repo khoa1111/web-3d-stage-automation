@@ -53,8 +53,15 @@ export class Editor2D extends EventTarget {
     this._groups = new Map();
     this.activeGroup = '';
 
+    // Master audio: a global gain/mute over every group's video. Default ON at
+    // 100%. A video actually makes sound only when BOTH master audio is on AND
+    // that group's own audio flag is on.
+    this.masterAudioOn = true;
+    this.masterVolume = 1;
+
     this._video = null;
     this._rafHandle = 0;
+    this._rvfcHandle = 0; // requestVideoFrameCallback id (smooth video redraw)
 
     // Tools / render modes.
     this._tool = 'select';            // 'select' | 'pan' | 'mapled'
@@ -89,9 +96,97 @@ export class Editor2D extends EventTarget {
   // ============ Per-group mapled accessors ============
   _ensureGroup(name) {
     if (!this._groups.has(name)) {
-      this._groups.set(name, { image: null, x: 60, y: 60, scale: 1, opacity: 0.6, overlayHidden: false, flipH: false, flipV: false, rotation: 0 });
+      this._groups.set(name, { image: null, x: 60, y: 60, scale: 1, opacity: 0.6, overlayHidden: false, flipH: false, flipV: false, rotation: 0, audioOn: false, useModelUVW: true });
     }
     return this._groups.get(name);
+  }
+
+  // ============ Per-group audio ============
+  // Each group's video is muted by default; turning audio on un-mutes that
+  // group only, so several groups can play sound simultaneously. The flag lives
+  // on the group entry so it persists per scene and through save/restore.
+  setGroupAudio(name, on) {
+    const g = this._ensureGroup(name == null ? '' : String(name));
+    g.audioOn = !!on;
+    this._applyGroupAudio(name == null ? '' : String(name));
+    this.dispatchEvent(new CustomEvent('group-audio-toggled', { detail: { group: name, on: g.audioOn } }));
+  }
+  getGroupAudio(name) {
+    return !!this._groups.get(name == null ? '' : String(name))?.audioOn;
+  }
+  // Push a group's audio flag onto its <video> element. We only set `muted`:
+  // an already-playing video starts/stops its sound immediately, and a paused
+  // one carries the flag into its next play() (a user gesture, so the browser
+  // allows sound). Forcing play() here would desync the shared timeline.
+  _applyGroupAudio(name) {
+    const g = this._groups.get(name == null ? '' : String(name));
+    if (!g || !(g.image instanceof HTMLVideoElement)) return;
+    g.image.muted = !(this.masterAudioOn && g.audioOn);
+    g.image.volume = this.masterVolume;
+  }
+
+  // ============ Master audio ============
+  // A global on/off + volume applied across every group's video. Effective
+  // sound = masterAudioOn && group.audioOn; volume = masterVolume.
+  //
+  // The slider and the on/off icon are linked: dragging the slider to 0 turns
+  // master audio off (without forgetting the level), and turning it back on
+  // restores the remembered non-zero level. masterVolume therefore always holds
+  // the last non-zero level; masterAudioOn is the mute gate.
+  setMasterAudio(on) {
+    this.masterAudioOn = !!on;
+    // Turning on from a zeroed level would be silent — restore a sensible level.
+    if (this.masterAudioOn && !(this.masterVolume > 0)) this.masterVolume = 1;
+    this._applyAllAudio();
+    this.dispatchEvent(new CustomEvent('master-audio-changed', { detail: { on: this.masterAudioOn, volume: this.masterVolume } }));
+  }
+  getMasterAudio() { return this.masterAudioOn; }
+  setMasterVolume(v) {
+    const vol = clamp(+v, 0, 1);
+    if (vol <= 0) {
+      // Dragging to zero mutes (icon → off) but keeps masterVolume so the level
+      // can be restored when the icon is turned back on.
+      this.masterAudioOn = false;
+    } else {
+      this.masterVolume = vol;
+      this.masterAudioOn = true;
+    }
+    this._applyAllAudio();
+    this.dispatchEvent(new CustomEvent('master-audio-changed', { detail: { on: this.masterAudioOn, volume: this.masterVolume } }));
+  }
+  getMasterVolume() { return this.masterVolume; }
+  // Mute master audio while remembering a level to restore (used when the slider
+  // is dragged to 0 — restore the level from when the drag began, not the tiny
+  // value just before 0).
+  muteMasterKeeping(vol) {
+    if (vol > 0) this.masterVolume = clamp(+vol, 0, 1);
+    this.masterAudioOn = false;
+    this._applyAllAudio();
+    this.dispatchEvent(new CustomEvent('master-audio-changed', { detail: { on: false, volume: this.masterVolume } }));
+  }
+  // Push master + per-group audio state onto every group's <video>.
+  _applyAllAudio() {
+    for (const [, g] of this._groups) {
+      if (g.image instanceof HTMLVideoElement) {
+        g.image.muted = !(this.masterAudioOn && g.audioOn);
+        g.image.volume = this.masterVolume;
+      }
+    }
+  }
+
+  // ============ Per-group "use model UVW" ============
+  // When on, the 3D mapled overlay maps the group's texture using the imported
+  // model's existing UV coordinates instead of a baked planar projection.
+  setGroupUseModelUVW(name, on) {
+    const g = this._ensureGroup(name == null ? '' : String(name));
+    g.useModelUVW = !!on;
+    this.dispatchEvent(new CustomEvent('mapled-changed', { detail: { group: name == null ? '' : String(name) } }));
+  }
+  getGroupUseModelUVW(name) {
+    const g = this._groups.get(name == null ? '' : String(name));
+    // Default ON for a group that has no explicit state yet (matches the
+    // _ensureGroup default), so the toolbar toggle reads as active by default.
+    return g ? !!g.useModelUVW : true;
   }
 
   // Iterate (groupName, state) pairs for every group that has any state.
@@ -113,6 +208,7 @@ export class Editor2D extends EventTarget {
     this._groups = map instanceof Map ? map : new Map();
     const cur = this._currentMapled();
     this._video = (cur?.image instanceof HTMLVideoElement) ? cur.image : null;
+    this._applyAllAudio(); // re-assert master + per-group audio on the new scene
     this.render();
     this.dispatchEvent(new CustomEvent('mapled-changed', { detail: { group: this._activeKey() } }));
   }
@@ -122,11 +218,11 @@ export class Editor2D extends EventTarget {
   static cloneGroupsMap(src) {
     const out = new Map();
     for (const [name, s] of src.entries()) {
-      const c = { x: s.x, y: s.y, scale: s.scale, opacity: s.opacity, overlayHidden: s.overlayHidden, flipH: !!s.flipH, flipV: !!s.flipV, rotation: s.rotation || 0, _sourceFile: s._sourceFile, _streamUrl: s._streamUrl || null, _streamKind: s._streamKind || null, image: null };
+      const c = { x: s.x, y: s.y, scale: s.scale, opacity: s.opacity, overlayHidden: s.overlayHidden, flipH: !!s.flipH, flipV: !!s.flipV, rotation: s.rotation || 0, audioOn: !!s.audioOn, useModelUVW: !!s.useModelUVW, _sourceFile: s._sourceFile, _streamUrl: s._streamUrl || null, _streamKind: s._streamKind || null, image: null };
       if (s.image && s.image.src) {
         if (s.image instanceof HTMLVideoElement) {
           const v = document.createElement('video');
-          v.src = s.image.src; v.loop = s.image.loop; v.muted = true; v.playsInline = true; v.crossOrigin = 'anonymous';
+          v.src = s.image.src; v.loop = s.image.loop; v.muted = !s.audioOn; v.playsInline = true; v.crossOrigin = 'anonymous';
           c.image = v;
         } else {
           const img = new Image();
@@ -259,6 +355,10 @@ export class Editor2D extends EventTarget {
     }
     if (src instanceof HTMLVideoElement) {
       this._video = src;
+      // Respect the group's audio flag (default muted) + master audio on the
+      // freshly-assigned video.
+      src.muted = !(this.masterAudioOn && g.audioOn);
+      src.volume = this.masterVolume;
       src.addEventListener('play', () => this._startVideoLoop());
       src.addEventListener('pause', () => { this._stopVideoLoop(); this.render(); });
       src.addEventListener('ended', () => { this._stopVideoLoop(); this.render(); });
@@ -936,18 +1036,40 @@ export class Editor2D extends EventTarget {
   }
 
   // ============ Video loop ============
+  // Only the 2D canvas needs a per-frame redraw here. The 3D overlay uses a
+  // VideoTexture that updates itself on the 3D render loop, so we must NOT fire
+  // mapled-changed every frame (that would rebuild the overlay mask + placement
+  // on every tick).
   _startVideoLoop() {
-    if (this._rafHandle) return;
+    if (this._rafHandle || this._rvfcHandle) return;
+    const v = this._video;
+    if (!v) return;
+
+    // Prefer requestVideoFrameCallback: it fires exactly once per decoded video
+    // frame, matching the source's true cadence (no duplicate or dropped
+    // frames). This makes 2D playback as smooth as the GPU VideoTexture used in
+    // the 3D view, and only redraws when a new frame is actually available.
+    if (typeof v.requestVideoFrameCallback === 'function') {
+      const onFrame = () => {
+        const cur = this._video;
+        if (!cur || cur.paused || cur.ended || typeof cur.requestVideoFrameCallback !== 'function') {
+          this._rvfcHandle = 0;
+          return;
+        }
+        this.render(true); // reuse cached static layers; only the video changes
+        this._rvfcHandle = cur.requestVideoFrameCallback(onFrame);
+      };
+      this._rvfcHandle = v.requestVideoFrameCallback(onFrame);
+      return;
+    }
+
+    // Fallback: rAF (redraws at the display rate).
     const tick = () => {
       if (!this._video || this._video.paused || this._video.ended) {
         this._rafHandle = 0;
         return;
       }
-      // Only the 2D canvas needs a per-frame redraw here. The 3D overlay uses a
-      // VideoTexture that updates itself on the 3D render loop, so we must NOT
-      // fire mapled-changed every frame (that would rebuild the overlay mask +
-      // placement on every tick).
-      this.render();
+      this.render(true); // reuse cached static layers; only the video changes
       this._rafHandle = requestAnimationFrame(tick);
     };
     this._rafHandle = requestAnimationFrame(tick);
@@ -955,6 +1077,10 @@ export class Editor2D extends EventTarget {
   _stopVideoLoop() {
     if (this._rafHandle) cancelAnimationFrame(this._rafHandle);
     this._rafHandle = 0;
+    if (this._rvfcHandle && this._video && typeof this._video.cancelVideoFrameCallback === 'function') {
+      try { this._video.cancelVideoFrameCallback(this._rvfcHandle); } catch {}
+    }
+    this._rvfcHandle = 0;
   }
 
   _emitMapledChanged() {
@@ -973,26 +1099,94 @@ export class Editor2D extends EventTarget {
     return { w: src.naturalWidth || src.width || 1, h: src.naturalHeight || src.height || 1 };
   }
 
-  render() {
+  // The 2D scene is split into static layers (grid + LED panels / mask) cached
+  // to offscreen canvases, and a single live layer (the mapled image/video). A
+  // video frame only needs to redraw the live layer + blit the two cached
+  // layers, instead of re-rasterising every LED (with its per-cell grid lines)
+  // each frame — which is what made 2D playback stutter on big stages.
+  //
+  // reuseStatic=true (the video loop) skips rebuilding the cached layers; any
+  // other render() invalidates them, so edits/pan/zoom rebuild correctly.
+  render(reuseStatic = false) {
+    if (!reuseStatic) this._staticValid = false;
+
     const ctx = this.ctx;
     const W = this.canvas.clientWidth;
     const H = this.canvas.clientHeight;
-    ctx.save();
-    ctx.clearRect(0, 0, W, H);
+    if (!W || !H || !this.canvas.width || !this.canvas.height) return;
 
-    ctx.translate(this.viewTx, this.viewTy);
-    ctx.scale(this.viewScale, this.viewScale);
-
-    this._drawGrid(W, H);
-
-    if (this._renderMode === 'preview') {
-      this._renderPreviewMode(W, H);
-    } else {
-      this._renderSetupMode();
+    if (!this._staticValid || !this._bgCanvas) {
+      this._rebuildStaticLayers(W, H);
+      this._staticValid = true;
     }
 
-    if (this._tool === 'mapled') this._drawMapledHandles();
+    // 1. Grid (cached), then the live mapled, then LEDs/mask (cached).
+    ctx.save();
+    ctx.clearRect(0, 0, W, H);
+    ctx.drawImage(this._bgCanvas, 0, 0, W, H);
+    ctx.translate(this.viewTx, this.viewTy);
+    ctx.scale(this.viewScale, this.viewScale);
+    this._drawMapledLive();
     ctx.restore();
+
+    ctx.save();
+    ctx.drawImage(this._fgCanvas, 0, 0, W, H);
+    ctx.restore();
+
+    // 2. Live, interaction-only overlays (cheap; not worth caching).
+    ctx.save();
+    ctx.translate(this.viewTx, this.viewTy);
+    ctx.scale(this.viewScale, this.viewScale);
+    if (this._tool === 'mapled') this._drawMapledHandles();
+    this._drawMarquee();
+    ctx.restore();
+  }
+
+  // Allocate / resize the offscreen layer canvases to match the main canvas.
+  _ensureOffscreen() {
+    const w = this.canvas.width, h = this.canvas.height; // device px
+    if (!this._bgCanvas) {
+      this._bgCanvas = document.createElement('canvas');
+      this._fgCanvas = document.createElement('canvas');
+      this._bgCtx = this._bgCanvas.getContext('2d');
+      this._fgCtx = this._fgCanvas.getContext('2d');
+    }
+    if (this._bgCanvas.width !== w || this._bgCanvas.height !== h) {
+      this._bgCanvas.width = w; this._bgCanvas.height = h;
+      this._fgCanvas.width = w; this._fgCanvas.height = h;
+    }
+    this._offDpr = Math.min(window.devicePixelRatio || 1, 2);
+  }
+
+  // Redraw the cached layers: bg = grid, fg = LED panels (setup) or mask + LED
+  // borders (preview). Temporarily points this.ctx at each offscreen context so
+  // the existing draw helpers (which use this.ctx) can be reused unchanged.
+  _rebuildStaticLayers(W, H) {
+    this._ensureOffscreen();
+    const dpr = this._offDpr;
+    const main = this.ctx;
+
+    const bg = this._bgCtx;
+    bg.setTransform(dpr, 0, 0, dpr, 0, 0);
+    bg.clearRect(0, 0, W, H);
+    bg.save();
+    bg.translate(this.viewTx, this.viewTy);
+    bg.scale(this.viewScale, this.viewScale);
+    this.ctx = bg;
+    this._drawGrid(W, H);
+    this.ctx = main;
+    bg.restore();
+
+    const fg = this._fgCtx;
+    fg.setTransform(dpr, 0, 0, dpr, 0, 0);
+    fg.clearRect(0, 0, W, H);
+    fg.save();
+    fg.translate(this.viewTx, this.viewTy);
+    fg.scale(this.viewScale, this.viewScale);
+    this.ctx = fg;
+    this._drawStaticForeground(W, H);
+    this.ctx = main;
+    fg.restore();
   }
 
   // Draw the mapled image at its placement, honouring per-group flip flags.
@@ -1014,49 +1208,52 @@ export class Editor2D extends EventTarget {
     ctx.restore();
   }
 
-  _renderSetupMode() {
-    const ctx = this.ctx;
+  // The live (per-frame) layer: the mapled image/video at its placement. In
+  // setup mode it's drawn at the group opacity with a thin outline; in preview
+  // mode it's drawn fully (the mask + borders are baked into the cached fg).
+  _drawMapledLive() {
     const cur = this._currentMapled();
-    if (cur && cur.image) {
-      const sz = this._mapledNaturalSize(cur.image);
-      ctx.globalAlpha = cur.opacity;
+    if (!cur || !cur.image) return;
+    const sz = this._mapledNaturalSize(cur.image);
+    if (this._renderMode === 'preview') {
       this._drawMapledImage(cur, sz);
-      ctx.globalAlpha = 1;
-      ctx.strokeStyle = 'rgba(129,172,255,0.4)';
-      ctx.lineWidth = 1 / this.viewScale;
-      ctx.strokeRect(cur.x, cur.y, sz.w * cur.scale, sz.h * cur.scale);
+      return;
     }
-    for (const led of this._visibleLeds()) this._drawLed(led, {});
-    this._drawMarquee();
+    const ctx = this.ctx;
+    ctx.globalAlpha = cur.opacity;
+    this._drawMapledImage(cur, sz);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = 'rgba(129,172,255,0.4)';
+    ctx.lineWidth = 1 / this.viewScale;
+    ctx.strokeRect(cur.x, cur.y, sz.w * cur.scale, sz.h * cur.scale);
   }
 
-  _renderPreviewMode(W, H) {
+  // The cached foreground: LED panels (setup) or the dark mask + LED borders
+  // (preview). Drawn into the fg offscreen canvas by _rebuildStaticLayers.
+  _drawStaticForeground(W, H) {
     const ctx = this.ctx;
-    const cur = this._currentMapled();
-    if (cur && cur.image) {
-      const sz = this._mapledNaturalSize(cur.image);
-      this._drawMapledImage(cur, sz);
-    }
-
-    if (this._maskOutside) {
-      const path = new Path2D();
-      const x0 = -this.viewTx / this.viewScale;
-      const y0 = -this.viewTy / this.viewScale;
-      const wW = W / this.viewScale, wH = H / this.viewScale;
-      path.rect(x0, y0, wW, wH);
-      for (const led of this._visibleLeds()) {
-        const cs = this._ledCorners(led);
-        path.moveTo(cs[0].x, cs[0].y);
-        path.lineTo(cs[1].x, cs[1].y);
-        path.lineTo(cs[2].x, cs[2].y);
-        path.lineTo(cs[3].x, cs[3].y);
-        path.closePath();
+    if (this._renderMode === 'preview') {
+      if (this._maskOutside) {
+        const path = new Path2D();
+        const x0 = -this.viewTx / this.viewScale;
+        const y0 = -this.viewTy / this.viewScale;
+        const wW = W / this.viewScale, wH = H / this.viewScale;
+        path.rect(x0, y0, wW, wH);
+        for (const led of this._visibleLeds()) {
+          const cs = this._ledCorners(led);
+          path.moveTo(cs[0].x, cs[0].y);
+          path.lineTo(cs[1].x, cs[1].y);
+          path.lineTo(cs[2].x, cs[2].y);
+          path.lineTo(cs[3].x, cs[3].y);
+          path.closePath();
+        }
+        ctx.fillStyle = 'rgba(0,0,0,0.85)';
+        ctx.fill(path, 'evenodd');
       }
-      ctx.fillStyle = 'rgba(0,0,0,0.85)';
-      ctx.fill(path, 'evenodd');
+      for (const led of this._visibleLeds()) this._drawLed(led, { borderOnly: true });
+    } else {
+      for (const led of this._visibleLeds()) this._drawLed(led, {});
     }
-
-    for (const led of this._visibleLeds()) this._drawLed(led, { borderOnly: true });
   }
 
   // Dashed rubber-band rectangle for marquee selection.

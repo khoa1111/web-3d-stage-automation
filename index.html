@@ -62,8 +62,13 @@
 
       <span class="spacer"></span>
 
-      <!-- Project actions -->
-      <button id="btn-save-project" class="btn btn-success" data-i18n-title="topbar.save.title">
+      <!-- Project actions. Share sits left of Save/Projects with a separator. -->
+      <button id="btn-share-project" class="btn btn-success" data-i18n-title="topbar.share.title">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+        <span data-i18n="topbar.share">Share</span>
+      </button>
+      <div class="divider" id="divider-share"></div>
+      <button id="btn-save-project" class="btn btn-navy" data-i18n-title="topbar.save.title">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
         <span data-i18n="topbar.save">Save</span>
       </button>
@@ -158,7 +163,7 @@
         </div>
         <div class="view-toolbar view-toolbar-right">
           <button id="toggle-backface" class="tool-btn active" data-i18n-title="3d.backface.title" data-i18n="3d.backface">Backface culling</button>
-          <button id="toggle-dark"  class="tool-btn active" data-i18n-title="3d.dark.title" data-i18n="3d.dark">Black Material</button>
+          <button id="toggle-dark"  class="tool-btn active" data-i18n-title="3d.dark.title" data-i18n="3d.dark">Black</button>
           <div class="tool-fov">
             <label class="tool-label" data-i18n="3d.fov">FOV</label>
             <input id="cam-fov" type="range" min="20" max="100" value="45" data-i18n-title="3d.fov.title" title="Field of view" />
@@ -180,6 +185,7 @@
             <button id="tool-select" class="tool-btn active" data-i18n-title="toolbar.select.title" data-i18n="toolbar.select">Select</button>
             <button id="tool-pan"    class="tool-btn" data-i18n-title="toolbar.pan.title" data-i18n="toolbar.pan">Pan</button>
             <button id="tool-mapled" class="tool-btn" data-i18n-title="toolbar.move.title" data-i18n="toolbar.move">Edit texture map</button>
+            <button id="toggle-model-uvw" class="tool-btn" data-i18n-title="toolbar.modelUVW.title" data-i18n="toolbar.modelUVW" title="Use the model's own UVW for the active group">Model UVW</button>
           </div>
           <div class="tool-group">
             <button id="flip-h" class="tool-btn" data-i18n-title="toolbar.flipH.title" title="Flip horizontal" aria-label="Flip horizontal">
@@ -311,6 +317,7 @@
   <!-- Project dialogs -->
   <dialog id="dlg-projects"></dialog>
   <dialog id="dlg-restore"></dialog>
+  <dialog id="dlg-share"></dialog>
 
   <!-- Sidebar collapse/expand via edge strips -->
   <script>
