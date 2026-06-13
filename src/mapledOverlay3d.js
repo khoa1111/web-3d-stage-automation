@@ -26,9 +26,10 @@ import * as THREE from 'three';
 // Resolution of the mask canvas. Lower = smaller texture upload, less RAM,
 // negligible visible difference because the mask is binary (1 = visible,
 // 0 = transparent) and the rects are large relative to the canvas. We don't
-// follow the source image resolution — that just wastes memory.
-const MASK_W = 1024;
-const MASK_H = 1024;
+// follow the source image resolution — that just wastes memory. 512² halves
+// the per-group upload/RAM vs 1024² with no visible difference on these rects.
+const MASK_W = 512;
+const MASK_H = 512;
 
 const VERT = /* glsl */ `
   varying vec2 vUv;
@@ -231,6 +232,10 @@ export class MapledOverlay3D {
     }
     if (entry.geomKind === 'plane') return;
     entry.mesh.geometry?.dispose?.();
+    // The disposed geometry may be the cached conform geometry — drop the cache
+    // so a later switch back to conform rebuilds it instead of reusing a freed
+    // buffer.
+    entry._conformCache = null;
     entry.mesh.geometry = new THREE.PlaneGeometry(1, 1);
     entry.geomKind = 'plane';
   }
@@ -243,31 +248,66 @@ export class MapledOverlay3D {
   // mesh actually carries a UV channel, keep those original coordinates instead
   // of the planar projection — the texture then follows the model's own unwrap.
   _applyConformingGeometry(entry, srcMesh, placement, cur = null) {
-    srcMesh.updateWorldMatrix(true, false);
-    const geo = srcMesh.geometry.clone();
-    geo.applyMatrix4(srcMesh.matrixWorld); // → world space
+    // The world-space cloned geometry only depends on the source mesh (LEDs
+    // don't move in this app), so cache it and reuse across refreshes instead of
+    // re-cloning + re-uploading on every mapled drag/scale tween — the dominant
+    // cost for high-poly freeform LEDs. Only the planar UVs (which follow the
+    // mapled placement) are recomputed; model-UV mode is fully static.
+    let cache = entry._conformCache;
+    if (!cache || cache.meshUuid !== srcMesh.uuid || !cache.geo) {
+      srcMesh.updateWorldMatrix(true, false);
+      const geo = srcMesh.geometry.clone();
+      geo.applyMatrix4(srcMesh.matrixWorld); // → world space
+      // Nudge toward the front a hair so it doesn't z-fight neighbouring faces.
+      // (Along the normal, so it doesn't affect the planar UV projection below.)
+      const { worldN } = placement;
+      geo.translate(worldN.x * 0.002, worldN.y * 0.002, worldN.z * 0.002);
+      const modelUV = geo.getAttribute('uv');
+      cache = {
+        meshUuid: srcMesh.uuid,
+        geo,
+        modelUV: modelUV ? modelUV.array.slice() : null, // model's own UVs (static)
+        uvMode: null,
+      };
+      entry._conformCache = cache;
+      if (entry.mesh.geometry !== geo) { entry.mesh.geometry?.dispose?.(); entry.mesh.geometry = geo; }
+    } else if (entry.mesh.geometry !== cache.geo) {
+      entry.mesh.geometry?.dispose?.();
+      entry.mesh.geometry = cache.geo;
+    }
 
-    const useModelUV = !!cur?.useModelUVW && !!geo.getAttribute('uv');
-    if (!useModelUV) {
+    const geo = cache.geo;
+    const wantModel = !!cur?.useModelUVW && !!cache.modelUV;
+
+    if (wantModel) {
+      // Model's own UV unwrap — independent of the mapled placement, set once.
+      if (cache.uvMode !== 'model') {
+        geo.setAttribute('uv', new THREE.BufferAttribute(cache.modelUV.slice(), 2));
+        cache.uvMode = 'model';
+      }
+    } else {
+      // Planar projection follows the mapled placement → recompute the UV
+      // attribute only (positions/index stay cached on the GPU).
       const pos = geo.attributes.position;
       const { worldU, worldV, position: planePos, width, height } = placement;
-      const uv = new Float32Array(pos.count * 2);
+      let uvAttr = geo.getAttribute('uv');
+      if (!uvAttr || uvAttr.count !== pos.count) {
+        uvAttr = new THREE.BufferAttribute(new Float32Array(pos.count * 2), 2);
+        geo.setAttribute('uv', uvAttr);
+      }
+      const uv = uvAttr.array;
       const tmp = new THREE.Vector3();
       for (let i = 0; i < pos.count; i++) {
         tmp.fromBufferAttribute(pos, i).sub(planePos);
         uv[i * 2]     = tmp.dot(worldU) / width + 0.5;
         uv[i * 2 + 1] = tmp.dot(worldV) / height + 0.5;
       }
-      geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+      uvAttr.needsUpdate = true;
+      cache.uvMode = 'planar';
     }
-    // Nudge slightly toward the front so it doesn't z-fight neighbouring faces.
-    const { worldN } = placement;
-    geo.translate(worldN.x * 0.002, worldN.y * 0.002, worldN.z * 0.002);
 
-    entry.mesh.geometry?.dispose?.();
-    entry.mesh.geometry = geo;
     entry.geomKind = 'conform';
-    entry.conformUV = useModelUV ? 'model' : 'planar';
+    entry.conformUV = wantModel ? 'model' : 'planar';
 
     // A single freeform/curved object can wrap around so that its far-side
     // polygons sit behind the near ones. With depthWrite off they bleed through

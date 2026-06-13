@@ -128,18 +128,42 @@ export class Editor2D extends EventTarget {
   // ============ Master audio ============
   // A global on/off + volume applied across every group's video. Effective
   // sound = masterAudioOn && group.audioOn; volume = masterVolume.
+  //
+  // The slider and the on/off icon are linked: dragging the slider to 0 turns
+  // master audio off (without forgetting the level), and turning it back on
+  // restores the remembered non-zero level. masterVolume therefore always holds
+  // the last non-zero level; masterAudioOn is the mute gate.
   setMasterAudio(on) {
     this.masterAudioOn = !!on;
+    // Turning on from a zeroed level would be silent — restore a sensible level.
+    if (this.masterAudioOn && !(this.masterVolume > 0)) this.masterVolume = 1;
     this._applyAllAudio();
     this.dispatchEvent(new CustomEvent('master-audio-changed', { detail: { on: this.masterAudioOn, volume: this.masterVolume } }));
   }
   getMasterAudio() { return this.masterAudioOn; }
   setMasterVolume(v) {
-    this.masterVolume = clamp(+v, 0, 1);
+    const vol = clamp(+v, 0, 1);
+    if (vol <= 0) {
+      // Dragging to zero mutes (icon → off) but keeps masterVolume so the level
+      // can be restored when the icon is turned back on.
+      this.masterAudioOn = false;
+    } else {
+      this.masterVolume = vol;
+      this.masterAudioOn = true;
+    }
     this._applyAllAudio();
     this.dispatchEvent(new CustomEvent('master-audio-changed', { detail: { on: this.masterAudioOn, volume: this.masterVolume } }));
   }
   getMasterVolume() { return this.masterVolume; }
+  // Mute master audio while remembering a level to restore (used when the slider
+  // is dragged to 0 — restore the level from when the drag began, not the tiny
+  // value just before 0).
+  muteMasterKeeping(vol) {
+    if (vol > 0) this.masterVolume = clamp(+vol, 0, 1);
+    this.masterAudioOn = false;
+    this._applyAllAudio();
+    this.dispatchEvent(new CustomEvent('master-audio-changed', { detail: { on: false, volume: this.masterVolume } }));
+  }
   // Push master + per-group audio state onto every group's <video>.
   _applyAllAudio() {
     for (const [, g] of this._groups) {
@@ -1032,7 +1056,7 @@ export class Editor2D extends EventTarget {
           this._rvfcHandle = 0;
           return;
         }
-        this.render();
+        this.render(true); // reuse cached static layers; only the video changes
         this._rvfcHandle = cur.requestVideoFrameCallback(onFrame);
       };
       this._rvfcHandle = v.requestVideoFrameCallback(onFrame);
@@ -1045,7 +1069,7 @@ export class Editor2D extends EventTarget {
         this._rafHandle = 0;
         return;
       }
-      this.render();
+      this.render(true); // reuse cached static layers; only the video changes
       this._rafHandle = requestAnimationFrame(tick);
     };
     this._rafHandle = requestAnimationFrame(tick);
@@ -1075,26 +1099,94 @@ export class Editor2D extends EventTarget {
     return { w: src.naturalWidth || src.width || 1, h: src.naturalHeight || src.height || 1 };
   }
 
-  render() {
+  // The 2D scene is split into static layers (grid + LED panels / mask) cached
+  // to offscreen canvases, and a single live layer (the mapled image/video). A
+  // video frame only needs to redraw the live layer + blit the two cached
+  // layers, instead of re-rasterising every LED (with its per-cell grid lines)
+  // each frame — which is what made 2D playback stutter on big stages.
+  //
+  // reuseStatic=true (the video loop) skips rebuilding the cached layers; any
+  // other render() invalidates them, so edits/pan/zoom rebuild correctly.
+  render(reuseStatic = false) {
+    if (!reuseStatic) this._staticValid = false;
+
     const ctx = this.ctx;
     const W = this.canvas.clientWidth;
     const H = this.canvas.clientHeight;
-    ctx.save();
-    ctx.clearRect(0, 0, W, H);
+    if (!W || !H || !this.canvas.width || !this.canvas.height) return;
 
-    ctx.translate(this.viewTx, this.viewTy);
-    ctx.scale(this.viewScale, this.viewScale);
-
-    this._drawGrid(W, H);
-
-    if (this._renderMode === 'preview') {
-      this._renderPreviewMode(W, H);
-    } else {
-      this._renderSetupMode();
+    if (!this._staticValid || !this._bgCanvas) {
+      this._rebuildStaticLayers(W, H);
+      this._staticValid = true;
     }
 
-    if (this._tool === 'mapled') this._drawMapledHandles();
+    // 1. Grid (cached), then the live mapled, then LEDs/mask (cached).
+    ctx.save();
+    ctx.clearRect(0, 0, W, H);
+    ctx.drawImage(this._bgCanvas, 0, 0, W, H);
+    ctx.translate(this.viewTx, this.viewTy);
+    ctx.scale(this.viewScale, this.viewScale);
+    this._drawMapledLive();
     ctx.restore();
+
+    ctx.save();
+    ctx.drawImage(this._fgCanvas, 0, 0, W, H);
+    ctx.restore();
+
+    // 2. Live, interaction-only overlays (cheap; not worth caching).
+    ctx.save();
+    ctx.translate(this.viewTx, this.viewTy);
+    ctx.scale(this.viewScale, this.viewScale);
+    if (this._tool === 'mapled') this._drawMapledHandles();
+    this._drawMarquee();
+    ctx.restore();
+  }
+
+  // Allocate / resize the offscreen layer canvases to match the main canvas.
+  _ensureOffscreen() {
+    const w = this.canvas.width, h = this.canvas.height; // device px
+    if (!this._bgCanvas) {
+      this._bgCanvas = document.createElement('canvas');
+      this._fgCanvas = document.createElement('canvas');
+      this._bgCtx = this._bgCanvas.getContext('2d');
+      this._fgCtx = this._fgCanvas.getContext('2d');
+    }
+    if (this._bgCanvas.width !== w || this._bgCanvas.height !== h) {
+      this._bgCanvas.width = w; this._bgCanvas.height = h;
+      this._fgCanvas.width = w; this._fgCanvas.height = h;
+    }
+    this._offDpr = Math.min(window.devicePixelRatio || 1, 2);
+  }
+
+  // Redraw the cached layers: bg = grid, fg = LED panels (setup) or mask + LED
+  // borders (preview). Temporarily points this.ctx at each offscreen context so
+  // the existing draw helpers (which use this.ctx) can be reused unchanged.
+  _rebuildStaticLayers(W, H) {
+    this._ensureOffscreen();
+    const dpr = this._offDpr;
+    const main = this.ctx;
+
+    const bg = this._bgCtx;
+    bg.setTransform(dpr, 0, 0, dpr, 0, 0);
+    bg.clearRect(0, 0, W, H);
+    bg.save();
+    bg.translate(this.viewTx, this.viewTy);
+    bg.scale(this.viewScale, this.viewScale);
+    this.ctx = bg;
+    this._drawGrid(W, H);
+    this.ctx = main;
+    bg.restore();
+
+    const fg = this._fgCtx;
+    fg.setTransform(dpr, 0, 0, dpr, 0, 0);
+    fg.clearRect(0, 0, W, H);
+    fg.save();
+    fg.translate(this.viewTx, this.viewTy);
+    fg.scale(this.viewScale, this.viewScale);
+    this.ctx = fg;
+    this._drawStaticForeground(W, H);
+    this.ctx = main;
+    fg.restore();
   }
 
   // Draw the mapled image at its placement, honouring per-group flip flags.
@@ -1116,49 +1208,52 @@ export class Editor2D extends EventTarget {
     ctx.restore();
   }
 
-  _renderSetupMode() {
-    const ctx = this.ctx;
+  // The live (per-frame) layer: the mapled image/video at its placement. In
+  // setup mode it's drawn at the group opacity with a thin outline; in preview
+  // mode it's drawn fully (the mask + borders are baked into the cached fg).
+  _drawMapledLive() {
     const cur = this._currentMapled();
-    if (cur && cur.image) {
-      const sz = this._mapledNaturalSize(cur.image);
-      ctx.globalAlpha = cur.opacity;
+    if (!cur || !cur.image) return;
+    const sz = this._mapledNaturalSize(cur.image);
+    if (this._renderMode === 'preview') {
       this._drawMapledImage(cur, sz);
-      ctx.globalAlpha = 1;
-      ctx.strokeStyle = 'rgba(129,172,255,0.4)';
-      ctx.lineWidth = 1 / this.viewScale;
-      ctx.strokeRect(cur.x, cur.y, sz.w * cur.scale, sz.h * cur.scale);
+      return;
     }
-    for (const led of this._visibleLeds()) this._drawLed(led, {});
-    this._drawMarquee();
+    const ctx = this.ctx;
+    ctx.globalAlpha = cur.opacity;
+    this._drawMapledImage(cur, sz);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = 'rgba(129,172,255,0.4)';
+    ctx.lineWidth = 1 / this.viewScale;
+    ctx.strokeRect(cur.x, cur.y, sz.w * cur.scale, sz.h * cur.scale);
   }
 
-  _renderPreviewMode(W, H) {
+  // The cached foreground: LED panels (setup) or the dark mask + LED borders
+  // (preview). Drawn into the fg offscreen canvas by _rebuildStaticLayers.
+  _drawStaticForeground(W, H) {
     const ctx = this.ctx;
-    const cur = this._currentMapled();
-    if (cur && cur.image) {
-      const sz = this._mapledNaturalSize(cur.image);
-      this._drawMapledImage(cur, sz);
-    }
-
-    if (this._maskOutside) {
-      const path = new Path2D();
-      const x0 = -this.viewTx / this.viewScale;
-      const y0 = -this.viewTy / this.viewScale;
-      const wW = W / this.viewScale, wH = H / this.viewScale;
-      path.rect(x0, y0, wW, wH);
-      for (const led of this._visibleLeds()) {
-        const cs = this._ledCorners(led);
-        path.moveTo(cs[0].x, cs[0].y);
-        path.lineTo(cs[1].x, cs[1].y);
-        path.lineTo(cs[2].x, cs[2].y);
-        path.lineTo(cs[3].x, cs[3].y);
-        path.closePath();
+    if (this._renderMode === 'preview') {
+      if (this._maskOutside) {
+        const path = new Path2D();
+        const x0 = -this.viewTx / this.viewScale;
+        const y0 = -this.viewTy / this.viewScale;
+        const wW = W / this.viewScale, wH = H / this.viewScale;
+        path.rect(x0, y0, wW, wH);
+        for (const led of this._visibleLeds()) {
+          const cs = this._ledCorners(led);
+          path.moveTo(cs[0].x, cs[0].y);
+          path.lineTo(cs[1].x, cs[1].y);
+          path.lineTo(cs[2].x, cs[2].y);
+          path.lineTo(cs[3].x, cs[3].y);
+          path.closePath();
+        }
+        ctx.fillStyle = 'rgba(0,0,0,0.85)';
+        ctx.fill(path, 'evenodd');
       }
-      ctx.fillStyle = 'rgba(0,0,0,0.85)';
-      ctx.fill(path, 'evenodd');
+      for (const led of this._visibleLeds()) this._drawLed(led, { borderOnly: true });
+    } else {
+      for (const led of this._visibleLeds()) this._drawLed(led, {});
     }
-
-    for (const led of this._visibleLeds()) this._drawLed(led, { borderOnly: true });
   }
 
   // Dashed rubber-band rectangle for marquee selection.

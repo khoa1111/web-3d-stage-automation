@@ -42,6 +42,51 @@ export async function putMeta(env, slug, meta) {
   });
 }
 
+// ---- Aggregate index ----
+//
+// `saves/_index.json` mirrors the lightweight fields of every save's meta so the
+// hot paths (publish name-uniqueness + daily-cap, the Share availability probe)
+// can read ONE object instead of N+1 R2 gets (one list + a get per slug). It is
+// kept in sync by the create / patch / delete paths; trackView (which only bumps
+// views/last_access — fields not in the index) deliberately skips it. If the
+// index object is missing it is rebuilt from the full metas once and persisted.
+const INDEX_KEY = 'saves/_index.json';
+
+function indexFields(meta) {
+  return {
+    name:       meta.name || '',
+    size_bytes: Number(meta.size_bytes) || 0,
+    created_at: meta.created_at || '',
+    enabled:    meta.enabled ? 1 : 0,
+  };
+}
+
+export async function getSavesIndex(env, { rebuild = true } = {}) {
+  const obj = await env.BUCKET.get(INDEX_KEY);
+  if (obj) {
+    try { const idx = JSON.parse(await obj.text()); if (idx && idx.items) return idx; } catch {}
+  }
+  if (!rebuild) return { v: 1, items: {} };
+  const idx = { v: 1, items: {} };
+  for (const m of await listAllMeta(env)) idx.items[m.slug] = indexFields(m);
+  await env.BUCKET.put(INDEX_KEY, JSON.stringify(idx), { httpMetadata: { contentType: 'application/json' } });
+  return idx;
+}
+
+export async function setSavesIndexEntry(env, slug, meta) {
+  const idx = await getSavesIndex(env);
+  idx.items[slug] = indexFields(meta);
+  await env.BUCKET.put(INDEX_KEY, JSON.stringify(idx), { httpMetadata: { contentType: 'application/json' } });
+}
+
+export async function removeSavesIndexEntry(env, slug) {
+  const idx = await getSavesIndex(env, { rebuild: false });
+  if (idx.items[slug]) {
+    delete idx.items[slug];
+    await env.BUCKET.put(INDEX_KEY, JSON.stringify(idx), { httpMetadata: { contentType: 'application/json' } });
+  }
+}
+
 // Returns an array of all meta objects, sorted by updated_at desc.
 export async function listAllMeta(env) {
   const listed = await env.BUCKET.list({ prefix: 'saves/', delimiter: '/' });
@@ -92,10 +137,12 @@ export function deletionDate(meta) {
   return new Date(new Date(t).getTime() + RETENTION_DAYS * DAY_MS).toISOString();
 }
 
-// Delete every R2 object under a save's prefix (data + meta).
+// Delete every R2 object under a save's prefix (data + meta) and drop it from
+// the aggregate index. Used by both manual delete and the retention purge.
 export async function deleteSaveData(env, slug) {
   const listed = await env.BUCKET.list({ prefix: `saves/${slug}/` });
   for (const o of listed.objects) await env.BUCKET.delete(o.key);
+  try { await removeSavesIndexEntry(env, slug); } catch {}
 }
 
 // Remove every save that has been inactive for RETENTION_DAYS. Returns the list

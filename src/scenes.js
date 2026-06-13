@@ -145,10 +145,22 @@ export class SceneManager extends EventTarget {
       this.editor.setMasterAudio(!this.editor.getMasterAudio());
       this._renderAudio();
     });
+    // Remember the level when a slider drag begins, so dragging to 0 restores
+    // the pre-drag level (not the tiny value just before 0) when re-enabled.
+    let volDragStart = null;
+    entry.vol.addEventListener('pointerdown', () => {
+      const on = this.editor.getMasterAudio?.();
+      const v = this.editor.getMasterVolume?.() ?? 1;
+      volDragStart = (on && v > 0) ? v : null;
+    });
+    const endVolDrag = () => { volDragStart = null; };
+    entry.vol.addEventListener('pointerup', endVolDrag);
+    entry.vol.addEventListener('pointercancel', endVolDrag);
     entry.vol.addEventListener('input', (e) => {
-      this.editor.setMasterVolume((+e.target.value || 0) / 100);
-      // Adjusting volume above zero implies audio should be on.
-      if (+e.target.value > 0 && !this.editor.getMasterAudio()) this.editor.setMasterAudio(true);
+      const val = (+e.target.value || 0) / 100;
+      // 0 mutes (icon → off) but keeps the level; >0 sets it and turns on.
+      if (val <= 0) this.editor.muteMasterKeeping?.(volDragStart);
+      else this.editor.setMasterVolume(val);
       this._renderAudio();
     });
 
@@ -197,9 +209,11 @@ export class SceneManager extends EventTarget {
   }
 
   // Reflect master-audio on/off + volume across every HUD's button + slider.
+  // When off, the slider reads 0; turning the icon back on restores the
+  // remembered level (masterVolume), so the slider jumps back to it.
   _renderAudio() {
     const on = this.editor.getMasterAudio?.() ?? true;
-    const vol = Math.round((this.editor.getMasterVolume?.() ?? 1) * 100);
+    const vol = on ? Math.round((this.editor.getMasterVolume?.() ?? 1) * 100) : 0;
     for (const h of this._huds) {
       h.audioBtn.classList.toggle('is-off', !on);
       h.audioBtn.title = on ? 'Master audio (on)' : 'Master audio (off)';

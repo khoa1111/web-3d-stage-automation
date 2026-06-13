@@ -5,7 +5,10 @@
 //                        large assets directly to R2 (bypassing the Worker).
 
 import { json, error, isValidSlug, nowIso, objectKey } from '../../_lib/util.js';
-import { getMeta, putMeta, listAllMeta, purgeExpired, deletionDate } from '../../_lib/meta.js';
+import {
+  getMeta, putMeta, listAllMeta, purgeExpired, deletionDate,
+  getSavesIndex, setSavesIndexEntry,
+} from '../../_lib/meta.js';
 import { presignPut, canPresign } from '../../_lib/r2presign.js';
 
 // Upload limits. A single project may not exceed 700MB; across all projects no
@@ -47,13 +50,18 @@ export async function handleSavesCheck(request, env) {
   const name = String(url.searchParams.get('name') || '').trim().toLowerCase();
   const ignore = String(url.searchParams.get('ignore') || '').trim().toLowerCase();
 
+  // One index read instead of a get-per-slug scan.
+  const idx = await getSavesIndex(env);
+  const items = idx.items || {};
+
   let slugTaken = false;
-  if (slug && slug !== ignore) slugTaken = !!(await getMeta(env, slug));
+  if (slug && slug !== ignore) slugTaken = !!items[slug];
 
   let nameTaken = false;
   if (name) {
-    const metas = await listAllMeta(env);
-    nameTaken = metas.some(m => (m.name || '').trim().toLowerCase() === name && m.slug !== ignore);
+    nameTaken = Object.entries(items).some(
+      ([s, it]) => (it.name || '').trim().toLowerCase() === name && s !== ignore,
+    );
   }
   return json({ slugTaken, nameTaken });
 }
@@ -86,8 +94,10 @@ export async function handleSavesCreate(request, env) {
   if (existing) return error('That slug is already taken', 409);
 
   // Names must be unique across all saves (the Share UI enforces this too).
-  const metas = await listAllMeta(env);
-  if (metas.some(m => (m.name || '').trim().toLowerCase() === name.toLowerCase())) {
+  // Read the aggregate index once instead of fetching every meta.
+  const idx = await getSavesIndex(env);
+  const items = idx.items || {};
+  if (Object.values(items).some(it => (it.name || '').trim().toLowerCase() === name.toLowerCase())) {
     return error('That project name is already taken', 409);
   }
 
@@ -113,9 +123,9 @@ export async function handleSavesCreate(request, env) {
   // Enforce the per-day total cap (2GB). Usage for "today" is the sum of every
   // existing project created today; a deleted project drops out automatically.
   const today = nowIso().slice(0, 10);
-  const usedToday = metas
-    .filter(m => String(m.created_at || '').slice(0, 10) === today)
-    .reduce((sum, m) => sum + (Number(m.size_bytes) || 0), 0);
+  const usedToday = Object.values(items)
+    .filter(it => String(it.created_at || '').slice(0, 10) === today)
+    .reduce((sum, it) => sum + (Number(it.size_bytes) || 0), 0);
   if (usedToday + sizeBytes > MAX_DAILY_BYTES) {
     return error(`Daily upload limit reached (max ${Math.round(MAX_DAILY_BYTES / (1024 * 1024 * 1024))} GB/day)`, 429);
   }
@@ -133,13 +143,15 @@ export async function handleSavesCreate(request, env) {
 
   // Created disabled; the client enables it once every asset upload succeeds.
   const ts = nowIso();
-  await putMeta(env, slug, {
+  const meta = {
     slug, name, enabled: 0,
     created_at: ts, updated_at: ts, last_access: ts,
     size_bytes: sizeBytes, asset_count: uploads.length,
     thumb,
     views: 0, daily_views: {},
-  });
+  };
+  await putMeta(env, slug, meta);
+  await setSavesIndexEntry(env, slug, meta);
 
   return json({ ok: true, slug, name, url: `/${slug}`, uploads }, 201);
 }

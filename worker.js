@@ -20,6 +20,26 @@ import { getSession }   from './functions/_lib/auth.js';
 import { error, isValidSlug } from './functions/_lib/util.js';
 import { getMeta, purgeExpired } from './functions/_lib/meta.js';
 
+// Serve a static asset, adding cache headers. Long-lived immutable media
+// (fonts, images, icons, models under /assets) caches for a week; app code
+// (/src, /styles) is served with revalidation so a deploy is picked up promptly
+// (the ASSETS binding already sends ETags, so repeat visits get cheap 304s).
+async function serveStatic(request, env) {
+  const res = await env.ASSETS.fetch(request);
+  if (!res.ok || request.method !== 'GET') return res;
+  const p = new URL(request.url).pathname;
+  let cc = null;
+  if (/^\/assets\//.test(p) || /\.(woff2?|ttf|otf|png|jpe?g|gif|svg|webp|ico|glb|gltf)$/i.test(p)) {
+    cc = 'public, max-age=604800';                 // 7 days, static media
+  } else if (/\.(js|mjs|css)$/i.test(p)) {
+    cc = 'public, max-age=0, must-revalidate';     // app code: revalidate via ETag
+  }
+  if (!cc) return res;
+  const headers = new Headers(res.headers);
+  headers.set('cache-control', cc);
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url  = new URL(request.url);
@@ -95,7 +115,7 @@ export default {
     }
 
     // ---- Static assets (catch-all) ----
-    return env.ASSETS.fetch(request);
+    return serveStatic(request, env);
   },
 
   // Cron entry point: remove projects that have been inactive past the
