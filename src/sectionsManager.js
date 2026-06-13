@@ -510,7 +510,7 @@ export class SectionsManager {
         </div>
         <div class="dlg-footer">
           <button id="share-cancel" type="button" class="btn">${this._txt('cancel', 'Cancel')}</button>
-          <button id="share-copy" type="button" class="btn btn-primary">${this._txt('share.copy', 'Copy sharable link')}</button>
+          <button id="share-copy" type="button" class="btn btn-primary">${this._txt('share.copy', 'Create sharable link')}</button>
         </div>
       </form>`;
 
