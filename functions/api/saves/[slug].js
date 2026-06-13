@@ -3,7 +3,7 @@
 // DELETE /api/saves/:slug   admin: remove R2 objects + meta
 
 import { json, error, isValidSlug, nowIso, objectKey } from '../../_lib/util.js';
-import { getMeta, putMeta, trackView } from '../../_lib/meta.js';
+import { getMeta, putMeta, trackView, deleteSaveData } from '../../_lib/meta.js';
 
 function withAssetUrls(snap, slug) {
   const a = snap.assets;
@@ -93,8 +93,7 @@ export async function handleSaveDelete(env, slug) {
   const meta = await getMeta(env, slug);
   if (!meta) return error('Not found', 404);
 
-  const listed = await env.BUCKET.list({ prefix: `saves/${slug}/` });
-  for (const o of listed.objects) await env.BUCKET.delete(o.key);
+  await deleteSaveData(env, slug);
 
   return json({ ok: true });
 }

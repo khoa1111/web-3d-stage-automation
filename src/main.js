@@ -937,7 +937,24 @@ function updateImport2dBtn() {
   const enabled = groupSelect.value !== GROUP_ALL;
   import2dBtn.disabled = !enabled;
   import2dBtn.classList.toggle('active', enabled);
+  updateModelUvwBtn();
 }
+
+// "Model UVW": per-active-group toggle — map the group's texture using the
+// imported model's own UV channel instead of the planar projection.
+const modelUvwBtn = $('#toggle-model-uvw');
+function updateModelUvwBtn() {
+  const g = groupSelect.value;
+  const isAll = g === GROUP_ALL;
+  modelUvwBtn.disabled = isAll;
+  modelUvwBtn.classList.toggle('active', !isAll && editor.getGroupUseModelUVW(g));
+}
+modelUvwBtn.addEventListener('click', () => {
+  const g = groupSelect.value;
+  if (g === GROUP_ALL) return;
+  editor.setGroupUseModelUVW(g, !editor.getGroupUseModelUVW(g));
+  updateModelUvwBtn();
+});
 import2dBtn.addEventListener('click', () => {
   const v = groupSelect.value;
   if (v === GROUP_ALL) return;
@@ -995,6 +1012,8 @@ $('#btn-save-project').addEventListener('click', (e) => {
   else sections.openSaveDialog();
 });
 $('#btn-open-project').addEventListener('click', () => sections.openOpenDialog());
+// Share → save all current changes + create a sharable link to copy.
+$('#btn-share-project').addEventListener('click', () => sections.openShareDialog());
 
 // ============ Drag & drop ============
 ['dragover', 'drop'].forEach((ev) => {
@@ -1108,6 +1127,9 @@ sections.startAutoSave();
 const _slug = location.pathname.replace(/^\/+|\/+$/g, '');
 if (_slug && /^[a-z0-9][a-z0-9-]{0,62}$/.test(_slug)) {
   const _editMode = new URLSearchParams(location.search).has('edit');
+  // Record that we're on a published link so the Share dialog switches to
+  // "change access only" mode (no re-upload, no reload).
+  sections.setSharedContext({ slug: _slug, edit: _editMode });
   if (!_editMode) enterViewerMode();
   showLoading(t('toast.loaded'));
   sections.loadFromServer(_slug).finally(() => hideLoading());

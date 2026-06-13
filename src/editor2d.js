@@ -89,9 +89,44 @@ export class Editor2D extends EventTarget {
   // ============ Per-group mapled accessors ============
   _ensureGroup(name) {
     if (!this._groups.has(name)) {
-      this._groups.set(name, { image: null, x: 60, y: 60, scale: 1, opacity: 0.6, overlayHidden: false, flipH: false, flipV: false, rotation: 0 });
+      this._groups.set(name, { image: null, x: 60, y: 60, scale: 1, opacity: 0.6, overlayHidden: false, flipH: false, flipV: false, rotation: 0, audioOn: false, useModelUVW: false });
     }
     return this._groups.get(name);
+  }
+
+  // ============ Per-group audio ============
+  // Each group's video is muted by default; turning audio on un-mutes that
+  // group only, so several groups can play sound simultaneously. The flag lives
+  // on the group entry so it persists per scene and through save/restore.
+  setGroupAudio(name, on) {
+    const g = this._ensureGroup(name == null ? '' : String(name));
+    g.audioOn = !!on;
+    this._applyGroupAudio(name == null ? '' : String(name));
+    this.dispatchEvent(new CustomEvent('group-audio-toggled', { detail: { group: name, on: g.audioOn } }));
+  }
+  getGroupAudio(name) {
+    return !!this._groups.get(name == null ? '' : String(name))?.audioOn;
+  }
+  // Push a group's audio flag onto its <video> element. We only set `muted`:
+  // an already-playing video starts/stops its sound immediately, and a paused
+  // one carries the flag into its next play() (a user gesture, so the browser
+  // allows sound). Forcing play() here would desync the shared timeline.
+  _applyGroupAudio(name) {
+    const g = this._groups.get(name == null ? '' : String(name));
+    if (!g || !(g.image instanceof HTMLVideoElement)) return;
+    g.image.muted = !g.audioOn;
+  }
+
+  // ============ Per-group "use model UVW" ============
+  // When on, the 3D mapled overlay maps the group's texture using the imported
+  // model's existing UV coordinates instead of a baked planar projection.
+  setGroupUseModelUVW(name, on) {
+    const g = this._ensureGroup(name == null ? '' : String(name));
+    g.useModelUVW = !!on;
+    this.dispatchEvent(new CustomEvent('mapled-changed', { detail: { group: name == null ? '' : String(name) } }));
+  }
+  getGroupUseModelUVW(name) {
+    return !!this._groups.get(name == null ? '' : String(name))?.useModelUVW;
   }
 
   // Iterate (groupName, state) pairs for every group that has any state.
@@ -122,11 +157,11 @@ export class Editor2D extends EventTarget {
   static cloneGroupsMap(src) {
     const out = new Map();
     for (const [name, s] of src.entries()) {
-      const c = { x: s.x, y: s.y, scale: s.scale, opacity: s.opacity, overlayHidden: s.overlayHidden, flipH: !!s.flipH, flipV: !!s.flipV, rotation: s.rotation || 0, _sourceFile: s._sourceFile, _streamUrl: s._streamUrl || null, _streamKind: s._streamKind || null, image: null };
+      const c = { x: s.x, y: s.y, scale: s.scale, opacity: s.opacity, overlayHidden: s.overlayHidden, flipH: !!s.flipH, flipV: !!s.flipV, rotation: s.rotation || 0, audioOn: !!s.audioOn, useModelUVW: !!s.useModelUVW, _sourceFile: s._sourceFile, _streamUrl: s._streamUrl || null, _streamKind: s._streamKind || null, image: null };
       if (s.image && s.image.src) {
         if (s.image instanceof HTMLVideoElement) {
           const v = document.createElement('video');
-          v.src = s.image.src; v.loop = s.image.loop; v.muted = true; v.playsInline = true; v.crossOrigin = 'anonymous';
+          v.src = s.image.src; v.loop = s.image.loop; v.muted = !s.audioOn; v.playsInline = true; v.crossOrigin = 'anonymous';
           c.image = v;
         } else {
           const img = new Image();
@@ -259,6 +294,8 @@ export class Editor2D extends EventTarget {
     }
     if (src instanceof HTMLVideoElement) {
       this._video = src;
+      // Respect the group's audio flag (default muted) on the freshly-assigned video.
+      src.muted = !g.audioOn;
       src.addEventListener('play', () => this._startVideoLoop());
       src.addEventListener('pause', () => { this._stopVideoLoop(); this.render(); });
       src.addEventListener('ended', () => { this._stopVideoLoop(); this.render(); });

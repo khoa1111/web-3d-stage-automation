@@ -23,6 +23,9 @@ Dự án là một trang web tĩnh, chạy hoàn toàn trên trình duyệt — 
 - **Undo Ctrl+Z / Cmd+Z** (lưu 5 bước gần nhất).
 - **Lưu / Mở dự án trong trình duyệt** (localStorage), tự động lưu phiên hiện tại để mở lại sau.
 - **Lưu nâng cao** (Ctrl/Cmd+click nút Lưu): xuất bản dự án + asset lên Cloudflare để mở qua link công khai `/<slug>`, kèm trang **Admin** quản lý & thống kê lượt xem (xem mục 7).
+- **Âm thanh theo nhóm**: mỗi nhóm LED có nút bật/tắt âm thanh riêng (mặc định tắt). Có thể bật âm thanh nhiều nhóm cùng lúc.
+- **UVW mô hình**: trong tab 2D, nút **UVW mô hình** cho phép nhóm dùng tọa độ UVW sẵn có của mô hình 3D thay cho phép chiếu phẳng.
+- **Chia sẻ (Share)**: nút **Chia sẻ** cạnh **Lưu** / **Dự án** — lưu mọi thay đổi rồi tạo link chia sẻ (đặt tên *duy nhất* + slug, chọn **Chỉ xem** / **Chỉnh sửa**, xem trước link + ảnh thumbnail của khung 3D, thanh tiến trình khi tải lên, tự sao chép link và mở lại trang ở chế độ chỉnh sửa). Khi đang ở một link chia sẻ thì chỉ đổi được quyền truy cập.
 - **Tự động chiếu vị trí 2D từ 3D**.
 - **Tính toán pixel** theo pixel pitch (mm) và kích thước thật (mm).
 - **Drag & drop**: thả file 3D / ảnh / video vào trang là tự động xử lý.
@@ -153,7 +156,9 @@ Ngoài việc tải file `.fsp` về máy, dự án có thể **xuất bản (pu
 - **Trang Admin:** `/admin` — đăng nhập bằng tài khoản admin để:
   - Xem danh sách dự án (bật/tắt, đổi tên, đổi slug, xoá — xoá sẽ gỡ luôn file trong R2).
   - Tải lên thủ công một file `.fsp` (+ asset) để tạo save mới.
-  - Xem **biểu đồ lượt xem theo ngày** và tổng quan.
+  - Xem **biểu đồ lượt xem theo ngày** (rê chuột vào một ngày để xem lượt xem từng dự án + tổng ngày đó), **thumbnail** từng dự án, **ngày truy cập gần nhất**, và **thanh dung lượng** (giới hạn 10GB).
+
+> **Vòng đời lưu trữ:** dự án **không được truy cập trong 3 tháng** sẽ **tự động xóa** kèm toàn bộ dữ liệu (cron hằng ngày — xem `triggers.crons` trong `wrangler.jsonc` và `scheduled()` trong `worker.js`; cũng dọn dẹp khi admin mở danh sách). Trong trang Admin, dự án **quá 2 tháng** không truy cập đổi tên sang **màu cam**, và **trước khi xóa 7 ngày** sang **màu đỏ** — rê chuột để xem ngày xóa dự kiến.
 
 ### Kiến trúc
 

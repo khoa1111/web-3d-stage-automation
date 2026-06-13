@@ -262,22 +262,30 @@ export class UI {
       // ungroup are real-group only. When media is loaded in the current scene
       // the button is highlighted and shows a badge with the scene number.
       const hasMedia = !!this.editor?.getGroupsMap?.().get(groupName)?.image;
+      const audioOn = !!this.editor?.getGroupAudio?.(groupName);
       const sceneNo = (window.__app?.scenes?.current ?? 0) + 1;
       const mapledBtn = `
         <button class="grp-btn grp-mapled ${hasMedia ? 'is-loaded' : ''}" title="${escAttr(t('group.mapled.title'))}">
           ${_mapledIcon()}${hasMedia ? `<span class="grp-badge">${sceneNo}</span>` : ''}
+        </button>`;
+      // Per-group audio toggle (default off → muted). Several groups can have
+      // audio on at once.
+      const audioBtn = `
+        <button class="grp-btn grp-audio ${audioOn ? 'is-on' : ''}" title="${escAttr(t(audioOn ? 'group.audio.off.title' : 'group.audio.on.title'))}">
+          ${_audioIcon(audioOn)}
         </button>`;
       const toggles = isReal ? `
         <button class="grp-btn grp-lock ${allLocked ? 'is-locked' : ''}" title="${escAttr(t(allLocked ? 'group.unlock.title' : 'group.lock.title'))}">
           ${_lockIcon(allLocked)}
         </button>
         ${mapledBtn}
+        ${audioBtn}
         <button class="grp-btn grp-overlay ${overlayHidden ? 'is-hidden' : ''}" title="${escAttr(t(overlayHidden ? 'group.overlay.show.title' : 'group.overlay.hide.title'))}">
           ${_eyeIcon(!overlayHidden)}
         </button>
         <button class="grp-btn grp-ungroup" title="${escAttr(t('group.ungroup.title'))}">
           ${_ungroupIcon()}
-        </button>` : mapledBtn;
+        </button>` : `${mapledBtn}${audioBtn}`;
 
       header.innerHTML = `
         <span class="led-group-caret">▾</span>
@@ -306,6 +314,15 @@ export class UI {
       mapBtn?.addEventListener('click', (e) => {
         e.stopPropagation();
         window.__app?.openMapledMenu?.(groupName, mapBtn);
+      });
+
+      const audioBtnEl = header.querySelector('.grp-audio');
+      audioBtnEl?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.editor?.setGroupAudio?.(groupName, !audioOn);
+        const { toast } = window.__app?.utils || {};
+        if (toast) toast(t(audioOn ? 'toast.audioOff' : 'toast.audioOn', { g: groupName || t('toolbar.activeGroup.ungrouped') }), 'info', 1500);
+        this.renderLedList();
       });
 
       if (isReal) {
@@ -604,6 +621,14 @@ function _eyeIcon(visible) {
 function _mapledIcon() {
   // Lucide image-style icon for "import mapled / image / video".
   return `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>`;
+}
+
+function _audioIcon(on) {
+  // Lucide volume-2 (on) / volume-x (off).
+  if (on) {
+    return `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`;
+  }
+  return `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>`;
 }
 
 function _ungroupIcon() {

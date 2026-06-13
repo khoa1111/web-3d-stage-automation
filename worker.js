@@ -12,17 +12,18 @@
 import { handleLogin }  from './functions/api/auth/login.js';
 import { handleLogout } from './functions/api/auth/logout.js';
 import { handleMe }     from './functions/api/auth/me.js';
-import { handleSavesList, handleSavesCreate } from './functions/api/saves/index.js';
+import { handleSavesList, handleSavesCreate, handleSavesCheck } from './functions/api/saves/index.js';
 import { handleSaveGet, handleSavePatch, handleSaveDelete } from './functions/api/saves/[slug].js';
 import { handleAsset }  from './functions/api/saves/[slug]/asset/[key].js';
 import { handleStats }  from './functions/api/stats.js';
 import { getSession }   from './functions/_lib/auth.js';
 import { error, isValidSlug } from './functions/_lib/util.js';
-import { getMeta } from './functions/_lib/meta.js';
+import { getMeta, purgeExpired } from './functions/_lib/meta.js';
 
 // Routes that require a valid admin session cookie.
 function isAdminRoute(method, path) {
   if (path === '/api/stats') return true;
+  if (path === '/api/saves/check') return method === 'GET';
   if (path === '/api/saves') return method === 'GET' || method === 'POST';
   if (/^\/api\/saves\/[^/]+$/.test(path)) return method === 'PATCH' || method === 'DELETE';
   return false;
@@ -49,7 +50,8 @@ export default {
     if (path === '/api/stats' && m === 'GET') return handleStats(env);
 
     // ---- Saves collection ----
-    if (path === '/api/saves' && m === 'GET')  return handleSavesList(env);
+    if (path === '/api/saves/check' && m === 'GET') return handleSavesCheck(request, env);
+    if (path === '/api/saves' && m === 'GET')  return handleSavesList(env, ctx);
     if (path === '/api/saves' && m === 'POST') return handleSavesCreate(request, env);
 
     // ---- Single save ----
@@ -82,5 +84,12 @@ export default {
 
     // ---- Static assets (catch-all) ----
     return env.ASSETS.fetch(request);
+  },
+
+  // Cron entry point: remove projects that have been inactive past the
+  // retention window (3 months) along with their stored data. Configure the
+  // schedule in wrangler.jsonc ([triggers].crons).
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(purgeExpired(env).catch(() => {}));
   },
 };

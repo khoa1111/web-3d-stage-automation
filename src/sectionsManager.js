@@ -18,6 +18,13 @@ import { t } from './i18n.js';
 
 const AUTOSAVE_KEY = 'fs.stage.autosave.current';
 
+// Minimal attribute escaper for values interpolated into dialog markup.
+function escAttr(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+  ));
+}
+
 export class SectionsManager {
   constructor(ledManager, viewer, editor, undo, hooks = {}) {
     this.ledManager = ledManager;
@@ -28,7 +35,11 @@ export class SectionsManager {
     this._autoTimer = null;
     this._dlgRestore = document.getElementById('dlg-restore');
     this._dlgProjects = document.getElementById('dlg-projects');
+    this._dlgShare = document.getElementById('dlg-share');
     this._fileInput = document.getElementById('file-project');
+    // When the page is opened via a published /<slug> link, main.js records it
+    // here so the Share dialog switches to "change visibility only" mode.
+    this._sharedSlug = null;
     if (this._fileInput) {
       this._fileInput.addEventListener('change', (e) => this._handleFile(e.target.files?.[0]));
     }
@@ -266,20 +277,29 @@ export class SectionsManager {
     dlg.showModal();
   }
 
-  async _publish(name, slug, onProgress) {
+  // onProgress(message, fraction) — fraction is 0..1 across create → uploads →
+  // finalize, used by the Share dialog's progress bar. opts.thumb is an inline
+  // viewport snapshot (data URL) stored in meta for the admin thumbnail.
+  async _publish(name, slug, onProgress, opts = {}) {
     const snap = this._capture(name);
     const { files, manifest } = await this._gatherAssetFiles();
     snap.assets = manifest;
+
+    const steps = files.length + 2; // create + N uploads + finalize
+    let done = 0;
+    const step = (msg) => onProgress?.(msg, Math.min(1, done / steps));
 
     // 1. Create the save (small JSON) and get presigned R2 upload URLs.
     const assetsMeta = files.map(({ field, file }) => ({
       key: field.slice('asset:'.length),
       size: file.size,
     }));
+    const reqBody = { slug, name, fsp: snap, assets: assetsMeta };
+    if (opts.thumb) reqBody.thumb = opts.thumb;
     const r = await fetch('/api/saves', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ slug, name, fsp: snap, assets: assetsMeta }),
+      body: JSON.stringify(reqBody),
     });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) {
@@ -287,6 +307,7 @@ export class SectionsManager {
       err.status = r.status;
       throw err;
     }
+    done = 1; step(this._txt('adv.uploading', 'Uploading project + assets…'));
     const urlByKey = new Map((data.uploads || []).map((u) => [u.key, u.url]));
 
     // 2. Upload each asset directly to R2 via its presigned URL. Roll back the
@@ -298,7 +319,7 @@ export class SectionsManager {
         const put = urlByKey.get(key);
         if (!put) continue;
         i += 1;
-        onProgress?.(this._txt('adv.uploadingN', 'Uploading asset {i}/{n}…')
+        step(this._txt('adv.uploadingN', 'Uploading asset {i}/{n}…')
           .replace('{i}', i).replace('{n}', files.length));
         const pr = await fetch(put, {
           method: 'PUT',
@@ -306,14 +327,16 @@ export class SectionsManager {
           headers: { 'content-type': file.type || 'application/octet-stream' },
         });
         if (!pr.ok) throw new Error(`Asset upload failed (HTTP ${pr.status})`);
+        done += 1;
       }
       // 3. All assets in place — enable the save.
-      onProgress?.(this._txt('adv.finalizing', 'Finalizing…'));
+      step(this._txt('adv.finalizing', 'Finalizing…'));
       await fetch(`/api/saves/${encodeURIComponent(slug)}`, {
         method: 'PATCH',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ enabled: true }),
       });
+      done = steps; step(this._txt('adv.finalizing', 'Finalizing…'));
     } catch (uploadErr) {
       // Best-effort rollback of the reserved (still-disabled) save.
       try { await fetch(`/api/saves/${encodeURIComponent(slug)}`, { method: 'DELETE' }); } catch {}
@@ -341,6 +364,266 @@ export class SectionsManager {
     }
     const base = this._txt('adv.failed', 'Publish failed');
     return e.message ? `${base}: ${e.message}` : base;
+  }
+
+  // ---- Share (Save + sharable link) ----
+
+  // Recorded by main.js on boot when the page is a published /<slug> link.
+  setSharedContext(ctx) { this._sharedSlug = ctx?.slug || null; }
+  isShared() { return !!this._sharedSlug; }
+
+  _shareSlugify(name) {
+    return String(name || '')
+      .toLowerCase()
+      .normalize('NFD').replace(/[̀-ͯ]/g, '') // strip diacritics
+      .replace(/đ/g, 'd')
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 63) || 'project';
+  }
+
+  // Full public URL for a slug at the chosen visibility. Editable links carry
+  // ?edit=1; view-only links are bare.
+  _shareLink(slug, editable) {
+    return `${location.origin}/${slug}${editable ? '?edit=1' : ''}`;
+  }
+
+  // Ask the server whether a slug / name is already taken. Returns null if the
+  // probe isn't available (e.g. not signed in) so the UI degrades gracefully.
+  async _checkAvailability(slug, name, ignore) {
+    try {
+      const qs = new URLSearchParams();
+      if (slug) qs.set('slug', slug);
+      if (name) qs.set('name', name);
+      if (ignore) qs.set('ignore', ignore);
+      const r = await fetch(`/api/saves/check?${qs.toString()}`);
+      if (!r.ok) return null;
+      return await r.json();
+    } catch { return null; }
+  }
+
+  async openShareDialog() {
+    const dlg = this._dlgShare;
+    if (!dlg) { this.openAdvancedSaveDialog(); return; }
+
+    const shared = this.isShared();
+    const lockedSlug = this._sharedSlug;
+
+    // Skip the credential fields if an admin session is already active.
+    let authed = false;
+    try {
+      const r = await fetch('/api/auth/me');
+      authed = r.ok && (await r.json()).authenticated;
+    } catch {}
+
+    const thumb = (() => { try { return this.viewer.captureThumbnail?.(); } catch { return null; } })();
+    const suggestName = shared ? '' : this._suggestName();
+    const suggestSlug = shared ? lockedSlug : this._shareSlugify(suggestName);
+
+    const credBlock = (!authed && !shared) ? `
+          <div class="share-cred">
+            <label class="share-field">
+              <span>${this._txt('adv.user', 'Admin username')}</span>
+              <input id="share-user" type="text" autocomplete="username" />
+            </label>
+            <label class="share-field">
+              <span>${this._txt('adv.pass', 'Admin password')}</span>
+              <input id="share-pass" type="password" autocomplete="current-password" />
+            </label>
+          </div>` : '';
+
+    const disAttr = shared ? 'disabled' : '';
+    dlg.innerHTML = `
+      <form method="dialog" class="dlg-shell share-shell">
+        <div class="dlg-header"><span>◆ ${this._txt('share.title', 'Share project')}</span></div>
+        <div class="dlg-body share-body">
+          ${shared ? `<p class="share-note">${this._txt('share.sharedNote', 'You are viewing a shared link. Only the access option can be changed here.')}</p>` : ''}
+          ${credBlock}
+          <div class="share-grid">
+            <div class="share-left ${shared ? 'is-disabled' : ''}">
+              <label class="share-field">
+                <span>${this._txt('save.name', 'Project name')}</span>
+                <input id="share-name" type="text" value="${escAttr(suggestName)}" ${disAttr} />
+                <small class="share-hint" id="share-name-hint"></small>
+              </label>
+              <label class="share-field">
+                <span>${this._txt('adv.slug', 'Link (slug)')}</span>
+                <div class="share-slug-row"><span class="share-slug-pre">/</span>
+                  <input id="share-slug" type="text" value="${escAttr(suggestSlug)}" ${disAttr} /></div>
+                <small class="share-hint" id="share-slug-hint"></small>
+              </label>
+            </div>
+            <div class="share-thumb-wrap">
+              <span class="share-field-label">${this._txt('share.preview', 'Preview')}</span>
+              ${thumb ? `<img class="share-thumb" src="${thumb}" alt="viewport snapshot" />`
+                      : `<div class="share-thumb share-thumb-empty">${this._txt('share.noThumb', 'No 3D view')}</div>`}
+            </div>
+          </div>
+          <fieldset class="share-access">
+            <legend>${this._txt('share.access', 'Access')}</legend>
+            <label class="share-radio"><input type="radio" name="share-access" value="view" checked />
+              <span><b>${this._txt('share.view', 'View only')}</b></span></label>
+            <label class="share-radio"><input type="radio" name="share-access" value="edit" />
+              <span><b>${this._txt('share.edit', 'Editable')}</b></span></label>
+          </fieldset>
+          <div class="share-link-preview">
+            <span class="share-field-label">${this._txt('share.link', 'Sharable link')}</span>
+            <code id="share-link-text"></code>
+          </div>
+          <div class="share-progress hidden" id="share-progress">
+            <div class="share-progress-row">
+              <span class="inline-spinner"></span>
+              <span id="share-progress-msg">${this._txt('adv.uploading', 'Uploading…')}</span>
+            </div>
+            <div class="share-bar"><div class="share-bar-fill" id="share-bar-fill"></div></div>
+          </div>
+          <div class="share-done hidden" id="share-done">
+            <span class="share-done-check">✓</span>
+            <span>${this._txt('share.copied', 'Upload complete — sharable link copied to clipboard.')}</span>
+          </div>
+        </div>
+        <div class="dlg-footer">
+          <button id="share-cancel" type="button" class="btn">${this._txt('cancel', 'Cancel')}</button>
+          <button id="share-copy" type="button" class="btn btn-primary">${this._txt('share.copy', 'Copy sharable link')}</button>
+        </div>
+      </form>`;
+
+    const nameEl = dlg.querySelector('#share-name');
+    const slugEl = dlg.querySelector('#share-slug');
+    const nameHint = dlg.querySelector('#share-name-hint');
+    const slugHint = dlg.querySelector('#share-slug-hint');
+    const linkText = dlg.querySelector('#share-link-text');
+    const copyBtn = dlg.querySelector('#share-copy');
+    const cancelBtn = dlg.querySelector('#share-cancel');
+    const progress = dlg.querySelector('#share-progress');
+    const progressMsg = dlg.querySelector('#share-progress-msg');
+    const barFill = dlg.querySelector('#share-bar-fill');
+    const doneEl = dlg.querySelector('#share-done');
+
+    const editable = () => dlg.querySelector('input[name="share-access"]:checked')?.value === 'edit';
+    const currentSlug = () => (shared ? lockedSlug : (slugEl.value || '').trim().toLowerCase());
+    const refreshLink = () => { linkText.textContent = this._shareLink(currentSlug() || 'slug', editable()); };
+
+    // Keep the slug auto-filled from the name until the user edits the slug.
+    let slugEdited = false;
+    if (!shared) {
+      slugEl.addEventListener('input', () => { slugEdited = true; validate(); });
+      nameEl.addEventListener('input', () => {
+        if (!slugEdited) slugEl.value = this._shareSlugify(nameEl.value);
+        validate();
+      });
+    }
+    dlg.querySelectorAll('input[name="share-access"]').forEach((r) =>
+      r.addEventListener('change', refreshLink));
+
+    // Debounced uniqueness check for name + slug.
+    let checkTimer = 0;
+    let lastValid = { name: true, slug: true };
+    const validate = () => {
+      refreshLink();
+      if (shared) { copyBtn.disabled = false; return; }
+      const slug = currentSlug();
+      const slugOk = /^[a-z0-9][a-z0-9-]{0,62}$/.test(slug);
+      slugHint.textContent = slugOk ? '' : this._txt('adv.badSlug', 'Slug may only contain a-z, 0-9 and hyphens.');
+      slugHint.className = 'share-hint' + (slugOk ? '' : ' is-bad');
+      const nameOk = !!(nameEl.value || '').trim();
+      lastValid = { name: nameOk, slug: slugOk };
+      copyBtn.disabled = !(nameOk && slugOk);
+      clearTimeout(checkTimer);
+      checkTimer = setTimeout(async () => {
+        const res = await this._checkAvailability(slug, nameEl.value.trim(), '');
+        if (!res) return;
+        if (res.nameTaken) {
+          nameHint.textContent = this._txt('share.nameTaken', 'That name is already taken.');
+          nameHint.className = 'share-hint is-bad';
+          lastValid.name = false;
+        } else {
+          nameHint.textContent = ''; nameHint.className = 'share-hint';
+          lastValid.name = !!(nameEl.value || '').trim();
+        }
+        if (res.slugTaken) {
+          slugHint.textContent = this._txt('share.slugTaken', 'That link is already taken.');
+          slugHint.className = 'share-hint is-bad';
+          lastValid.slug = false;
+        }
+        copyBtn.disabled = !(lastValid.name && lastValid.slug);
+      }, 350);
+    };
+    validate();
+
+    cancelBtn.addEventListener('click', () => dlg.close());
+
+    copyBtn.addEventListener('click', async () => {
+      // Shared-link mode: nothing to upload — just copy the link for the chosen
+      // visibility. No reload (we're already on the link).
+      if (shared) {
+        const link = this._shareLink(lockedSlug, editable());
+        await this._copyToClipboard(link);
+        doneEl.classList.remove('hidden');
+        toast(this._txt('share.copied', 'Sharable link copied to clipboard.'), 'success', 4000);
+        setTimeout(() => dlg.close(), 1200);
+        return;
+      }
+
+      if (!(lastValid.name && lastValid.slug)) return;
+      const name = (nameEl.value || '').trim();
+      const slug = currentSlug();
+
+      copyBtn.disabled = true; cancelBtn.disabled = true;
+      // Lock down inputs while uploading.
+      dlg.querySelectorAll('input').forEach((el) => { el.disabled = true; });
+      progress.classList.remove('hidden');
+      const setProg = (msg, frac) => {
+        if (msg) progressMsg.textContent = msg;
+        if (typeof frac === 'number') barFill.style.width = `${Math.round(frac * 100)}%`;
+      };
+
+      try {
+        if (!authed) {
+          setProg(this._txt('adv.authing', 'Signing in…'), 0.02);
+          const user = dlg.querySelector('#share-user')?.value;
+          const password = dlg.querySelector('#share-pass')?.value;
+          const lr = await fetch('/api/auth/login', {
+            method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ user, password }),
+          });
+          if (!lr.ok) throw new Error(this._txt('adv.authFailed', 'Login failed.'));
+        }
+        await this._publish(name, slug, setProg, { thumb });
+        setProg(this._txt('adv.finalizing', 'Finalizing…'), 1);
+
+        // Copy the link the user selected, then show the completion UI.
+        const link = this._shareLink(slug, editable());
+        await this._copyToClipboard(link);
+        progress.classList.add('hidden');
+        doneEl.classList.remove('hidden');
+        toast(this._txt('share.copied', 'Upload complete — sharable link copied to clipboard.'), 'success', 5000);
+
+        // Always reload into the EDITABLE shared link regardless of the chosen
+        // option, per the share flow.
+        setTimeout(() => { location.href = this._shareLink(slug, true); }, 1200);
+      } catch (e) {
+        progress.classList.add('hidden');
+        copyBtn.disabled = false; cancelBtn.disabled = false;
+        dlg.querySelectorAll('input').forEach((el) => { el.disabled = false; });
+        toast(this._publishError(e), 'error', 7000);
+      }
+    });
+
+    dlg.showModal();
+  }
+
+  async _copyToClipboard(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // Fallback for browsers without async clipboard / insecure context.
+      const ta = document.createElement('textarea');
+      ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); } catch {}
+      ta.remove();
+    }
   }
 
   // Load a server-stored project by slug (called on boot for /<slug> URLs).
@@ -584,6 +867,7 @@ export class SectionsManager {
           opacity: g.opacity ?? 0.6,
           overlayHidden: !!g.overlayHidden,
           flipH: !!g.flipH, flipV: !!g.flipV, rotation: g.rotation || 0,
+          audioOn: !!g.audioOn, useModelUVW: !!g.useModelUVW,
           _streamUrl: g.streamUrl || null, _streamKind: g.streamKind || null,
         });
       }
@@ -725,6 +1009,7 @@ export class SectionsManager {
         opacity: g.opacity,
         overlayHidden: !!g.overlayHidden,
         flipH: !!g.flipH, flipV: !!g.flipV, rotation: g.rotation || 0,
+        audioOn: !!g.audioOn, useModelUVW: !!g.useModelUVW,
         hasMedia: !!g.image,
         // Re-attachable live source (stream URL / WHEP). No bytes to embed — the
         // shared link reconnects the feed live on open.
@@ -762,6 +1047,7 @@ export class SectionsManager {
         ent.opacity = g.opacity ?? ent.opacity;
         ent.overlayHidden = !!g.overlayHidden;
         ent.flipH = !!g.flipH; ent.flipV = !!g.flipV; ent.rotation = g.rotation || 0;
+        ent.audioOn = !!g.audioOn; ent.useModelUVW = !!g.useModelUVW;
         ent._streamUrl = g.streamUrl || null;
         ent._streamKind = g.streamKind || null;
       }

@@ -20,7 +20,9 @@ export class Viewer3D extends EventTarget {
     this.camera = new THREE.PerspectiveCamera(45, 1, 0.1, 5000);
     this.camera.position.set(22, 18, 22);
 
-    this.renderer = new THREE.WebGLRenderer({ antialias: true });
+    // preserveDrawingBuffer lets captureThumbnail() read the rendered frame back
+    // for the Share dialog's viewport snapshot.
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -628,6 +630,30 @@ export class Viewer3D extends EventTarget {
 
   focusOnLed(led) {
     if (led?._mesh) this.fitToObject(led._mesh, 2.4);
+  }
+
+  // Grab a small JPEG snapshot (data URL) of the current 3D viewport, used as
+  // the Share dialog preview + the admin project thumbnail. Renders one fresh
+  // frame first so the capture matches what's on screen.
+  captureThumbnail(maxW = 320, maxH = 200) {
+    try {
+      this.renderer.render(this.scene, this.camera);
+      const src = this.renderer.domElement;
+      const sw = src.width, sh = src.height;
+      if (!sw || !sh) return null;
+      const ratio = Math.min(maxW / sw, maxH / sh, 1);
+      const w = Math.max(1, Math.round(sw * ratio));
+      const h = Math.max(1, Math.round(sh * ratio));
+      const c = document.createElement('canvas');
+      c.width = w; c.height = h;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#0a0f1d';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(src, 0, 0, w, h);
+      return c.toDataURL('image/jpeg', 0.7);
+    } catch {
+      return null;
+    }
   }
 
   // ============ Render Loop ============
