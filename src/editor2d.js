@@ -53,6 +53,12 @@ export class Editor2D extends EventTarget {
     this._groups = new Map();
     this.activeGroup = '';
 
+    // Master audio: a global gain/mute over every group's video. Default ON at
+    // 100%. A video actually makes sound only when BOTH master audio is on AND
+    // that group's own audio flag is on.
+    this.masterAudioOn = true;
+    this.masterVolume = 1;
+
     this._video = null;
     this._rafHandle = 0;
 
@@ -89,7 +95,7 @@ export class Editor2D extends EventTarget {
   // ============ Per-group mapled accessors ============
   _ensureGroup(name) {
     if (!this._groups.has(name)) {
-      this._groups.set(name, { image: null, x: 60, y: 60, scale: 1, opacity: 0.6, overlayHidden: false, flipH: false, flipV: false, rotation: 0, audioOn: false, useModelUVW: false });
+      this._groups.set(name, { image: null, x: 60, y: 60, scale: 1, opacity: 0.6, overlayHidden: false, flipH: false, flipV: false, rotation: 0, audioOn: false, useModelUVW: true });
     }
     return this._groups.get(name);
   }
@@ -114,7 +120,33 @@ export class Editor2D extends EventTarget {
   _applyGroupAudio(name) {
     const g = this._groups.get(name == null ? '' : String(name));
     if (!g || !(g.image instanceof HTMLVideoElement)) return;
-    g.image.muted = !g.audioOn;
+    g.image.muted = !(this.masterAudioOn && g.audioOn);
+    g.image.volume = this.masterVolume;
+  }
+
+  // ============ Master audio ============
+  // A global on/off + volume applied across every group's video. Effective
+  // sound = masterAudioOn && group.audioOn; volume = masterVolume.
+  setMasterAudio(on) {
+    this.masterAudioOn = !!on;
+    this._applyAllAudio();
+    this.dispatchEvent(new CustomEvent('master-audio-changed', { detail: { on: this.masterAudioOn, volume: this.masterVolume } }));
+  }
+  getMasterAudio() { return this.masterAudioOn; }
+  setMasterVolume(v) {
+    this.masterVolume = clamp(+v, 0, 1);
+    this._applyAllAudio();
+    this.dispatchEvent(new CustomEvent('master-audio-changed', { detail: { on: this.masterAudioOn, volume: this.masterVolume } }));
+  }
+  getMasterVolume() { return this.masterVolume; }
+  // Push master + per-group audio state onto every group's <video>.
+  _applyAllAudio() {
+    for (const [, g] of this._groups) {
+      if (g.image instanceof HTMLVideoElement) {
+        g.image.muted = !(this.masterAudioOn && g.audioOn);
+        g.image.volume = this.masterVolume;
+      }
+    }
   }
 
   // ============ Per-group "use model UVW" ============
@@ -126,7 +158,10 @@ export class Editor2D extends EventTarget {
     this.dispatchEvent(new CustomEvent('mapled-changed', { detail: { group: name == null ? '' : String(name) } }));
   }
   getGroupUseModelUVW(name) {
-    return !!this._groups.get(name == null ? '' : String(name))?.useModelUVW;
+    const g = this._groups.get(name == null ? '' : String(name));
+    // Default ON for a group that has no explicit state yet (matches the
+    // _ensureGroup default), so the toolbar toggle reads as active by default.
+    return g ? !!g.useModelUVW : true;
   }
 
   // Iterate (groupName, state) pairs for every group that has any state.
@@ -148,6 +183,7 @@ export class Editor2D extends EventTarget {
     this._groups = map instanceof Map ? map : new Map();
     const cur = this._currentMapled();
     this._video = (cur?.image instanceof HTMLVideoElement) ? cur.image : null;
+    this._applyAllAudio(); // re-assert master + per-group audio on the new scene
     this.render();
     this.dispatchEvent(new CustomEvent('mapled-changed', { detail: { group: this._activeKey() } }));
   }
@@ -294,8 +330,10 @@ export class Editor2D extends EventTarget {
     }
     if (src instanceof HTMLVideoElement) {
       this._video = src;
-      // Respect the group's audio flag (default muted) on the freshly-assigned video.
-      src.muted = !g.audioOn;
+      // Respect the group's audio flag (default muted) + master audio on the
+      // freshly-assigned video.
+      src.muted = !(this.masterAudioOn && g.audioOn);
+      src.volume = this.masterVolume;
       src.addEventListener('play', () => this._startVideoLoop());
       src.addEventListener('pause', () => { this._stopVideoLoop(); this.render(); });
       src.addEventListener('ended', () => { this._stopVideoLoop(); this.render(); });

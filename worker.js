@@ -20,25 +20,32 @@ import { getSession }   from './functions/_lib/auth.js';
 import { error, isValidSlug } from './functions/_lib/util.js';
 import { getMeta, purgeExpired } from './functions/_lib/meta.js';
 
-// Routes that require a valid admin session cookie.
-function isAdminRoute(method, path) {
-  if (path === '/api/stats') return true;
-  if (path === '/api/saves/check') return method === 'GET';
-  if (path === '/api/saves') return method === 'GET' || method === 'POST';
-  if (/^\/api\/saves\/[^/]+$/.test(path)) return method === 'PATCH' || method === 'DELETE';
-  return false;
-}
-
 export default {
   async fetch(request, env, ctx) {
     const url  = new URL(request.url);
     const path = url.pathname;
     const m    = request.method;
 
-    // Admin auth gate.
-    if (isAdminRoute(m, path)) {
-      const session = await getSession(request, env);
-      if (!session) return error('Unauthorized', 401);
+    // Admin auth gate. Sharing (publishing a project) no longer requires an
+    // admin login, so POST /api/saves, the availability probe, and PATCH (the
+    // enable-after-upload step) are public. The admin dashboard (listing every
+    // save) and stats stay protected. DELETE is allowed for anyone only on a
+    // still-disabled save (an upload rollback); deleting a live project needs
+    // an admin session. We only resolve the session for the routes that care,
+    // to avoid the cost on every static-asset request.
+    const isStatsGet = path === '/api/stats';
+    const isSavesGet = path === '/api/saves' && m === 'GET';
+    let delHit;
+    const isSaveDelete = !!(delHit = path.match(/^\/api\/saves\/([^/]+)$/)) && m === 'DELETE';
+    if (isStatsGet || isSavesGet || isSaveDelete) {
+      const isAdmin = !!(await getSession(request, env));
+      if (!isAdmin) {
+        if (isStatsGet || isSavesGet) return error('Unauthorized', 401);
+        if (isSaveDelete) {
+          const meta = await getMeta(env, delHit[1]);
+          if (meta && meta.enabled) return error('Unauthorized', 401);
+        }
+      }
     }
 
     // ---- Auth ----

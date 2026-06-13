@@ -285,6 +285,17 @@ export class SectionsManager {
     const { files, manifest } = await this._gatherAssetFiles();
     snap.assets = manifest;
 
+    // Fail fast on the 700MB-per-project cap before any upload starts. The
+    // server enforces this too; this just gives an immediate, friendlier error.
+    const MAX_PROJECT_BYTES = 700 * 1024 * 1024;
+    const totalBytes = files.reduce((sum, { file }) => sum + (file.size || 0), 0);
+    if (totalBytes > MAX_PROJECT_BYTES) {
+      const err = new Error('too-large');
+      err.tooBig = true;
+      err.maxLabel = '700 MB';
+      throw err;
+    }
+
     const steps = files.length + 2; // create + N uploads + finalize
     let done = 0;
     const step = (msg) => onProgress?.(msg, Math.min(1, done / steps));
@@ -347,9 +358,16 @@ export class SectionsManager {
 
   // Turn a publish failure into a human-readable reason.
   _publishError(e) {
-    if (e.status === 413) {
-      return this._txt('adv.tooLarge',
-        'Upload too large — the server rejected it (request size limit). Try a smaller model/media file.');
+    // Per-project size cap (client pre-check or server 413).
+    if (e.tooBig || e.status === 413) {
+      const max = e.maxLabel || '700 MB';
+      return this._txt('adv.tooBig', 'Project is too large (max {max}). Reduce the model/media size.')
+        .replace('{max}', max);
+    }
+    // Per-day total upload cap (server 429).
+    if (e.status === 429) {
+      return this._txt('adv.dailyFull', 'The daily upload limit has been reached (max {max}/day). Try again tomorrow or delete some projects.')
+        .replace('{max}', '2 GB');
     }
     // An asset PUT that fails with no HTTP status is almost always the R2
     // bucket missing a CORS rule for this site, or the network dropping.
@@ -409,28 +427,10 @@ export class SectionsManager {
     const shared = this.isShared();
     const lockedSlug = this._sharedSlug;
 
-    // Skip the credential fields if an admin session is already active.
-    let authed = false;
-    try {
-      const r = await fetch('/api/auth/me');
-      authed = r.ok && (await r.json()).authenticated;
-    } catch {}
-
+    // Publishing no longer needs an admin login.
     const thumb = (() => { try { return this.viewer.captureThumbnail?.(); } catch { return null; } })();
     const suggestName = shared ? '' : this._suggestName();
     const suggestSlug = shared ? lockedSlug : this._shareSlugify(suggestName);
-
-    const credBlock = (!authed && !shared) ? `
-          <div class="share-cred">
-            <label class="share-field">
-              <span>${this._txt('adv.user', 'Admin username')}</span>
-              <input id="share-user" type="text" autocomplete="username" />
-            </label>
-            <label class="share-field">
-              <span>${this._txt('adv.pass', 'Admin password')}</span>
-              <input id="share-pass" type="password" autocomplete="current-password" />
-            </label>
-          </div>` : '';
 
     const disAttr = shared ? 'disabled' : '';
     dlg.innerHTML = `
@@ -438,7 +438,6 @@ export class SectionsManager {
         <div class="dlg-header"><span>◆ ${this._txt('share.title', 'Share project')}</span></div>
         <div class="dlg-body share-body">
           ${shared ? `<p class="share-note">${this._txt('share.sharedNote', 'You are viewing a shared link. Only the access option can be changed here.')}</p>` : ''}
-          ${credBlock}
           <div class="share-grid">
             <div class="share-left ${shared ? 'is-disabled' : ''}">
               <label class="share-field">
@@ -579,16 +578,6 @@ export class SectionsManager {
       };
 
       try {
-        if (!authed) {
-          setProg(this._txt('adv.authing', 'Signing in…'), 0.02);
-          const user = dlg.querySelector('#share-user')?.value;
-          const password = dlg.querySelector('#share-pass')?.value;
-          const lr = await fetch('/api/auth/login', {
-            method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ user, password }),
-          });
-          if (!lr.ok) throw new Error(this._txt('adv.authFailed', 'Login failed.'));
-        }
         await this._publish(name, slug, setProg, { thumb });
         setProg(this._txt('adv.finalizing', 'Finalizing…'), 1);
 
@@ -614,16 +603,29 @@ export class SectionsManager {
   }
 
   async _copyToClipboard(text) {
+    // Prefer the legacy execCommand('copy') path. Unlike navigator.clipboard,
+    // it does NOT trigger the browser's "allow clipboard access" permission
+    // prompt, and it still works here even though the copy happens after the
+    // upload's await chain (i.e. outside the original click gesture).
     try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      // Fallback for browsers without async clipboard / insecure context.
       const ta = document.createElement('textarea');
-      ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
-      document.body.appendChild(ta); ta.select();
-      try { document.execCommand('copy'); } catch {}
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '0';
+      ta.style.left = '0';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      try { ta.setSelectionRange(0, text.length); } catch {}
+      const ok = document.execCommand('copy');
       ta.remove();
-    }
+      if (ok) return true;
+    } catch {}
+    // Last resort: the async Clipboard API (may prompt in some browsers).
+    try { await navigator.clipboard.writeText(text); return true; } catch {}
+    return false;
   }
 
   // Load a server-stored project by slug (called on boot for /<slug> URLs).

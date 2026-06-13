@@ -10,6 +10,9 @@
   <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Condensed:wght@600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="./styles/main.css" />
   <style>
+    /* main.css locks html/body to overflow:hidden for the editor; the admin
+       page is a normal document, so allow it to scroll. */
+    html, body { height: auto; overflow: visible; overflow-y: auto; }
     body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--font-sans); }
     .admin-wrap { max-width: 1040px; margin: 0 auto; padding: 28px 20px 80px; }
     .admin-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 24px; }

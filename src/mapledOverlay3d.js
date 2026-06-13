@@ -222,8 +222,13 @@ export class MapledOverlay3D {
     return entry;
   }
 
-  // Restore the shared flat plane geometry (multi-module groups).
+  // Restore the shared flat plane geometry (multi-module groups). A flat plane
+  // has no self-occlusion, so it keeps depthWrite off and always draws on top.
   _applyPlaneGeometry(entry) {
+    if (entry.material.depthWrite) {
+      entry.material.depthWrite = false;
+      entry.material.needsUpdate = true;
+    }
     if (entry.geomKind === 'plane') return;
     entry.mesh.geometry?.dispose?.();
     entry.mesh.geometry = new THREE.PlaneGeometry(1, 1);
@@ -263,6 +268,16 @@ export class MapledOverlay3D {
     entry.mesh.geometry = geo;
     entry.geomKind = 'conform';
     entry.conformUV = useModelUV ? 'model' : 'planar';
+
+    // A single freeform/curved object can wrap around so that its far-side
+    // polygons sit behind the near ones. With depthWrite off they bleed through
+    // the front. Enable depth writing for conforming geometry so the nearest
+    // surface occludes the back faces (masked-out fragments discard, so they
+    // never write depth). Kept DoubleSide to tolerate inverted normals.
+    if (!entry.material.depthWrite) {
+      entry.material.depthWrite = true;
+      entry.material.needsUpdate = true;
+    }
   }
 
   _updateSourceTexture(entry, src) {

@@ -8,6 +8,13 @@ import { json, error, isValidSlug, nowIso, objectKey } from '../../_lib/util.js'
 import { getMeta, putMeta, listAllMeta, purgeExpired, deletionDate } from '../../_lib/meta.js';
 import { presignPut, canPresign } from '../../_lib/r2presign.js';
 
+// Upload limits. A single project may not exceed 700MB; across all projects no
+// more than 2GB may be uploaded in a single calendar day (UTC). Deleting a
+// project frees its bytes from the day's total (the cap is computed live from
+// each project's created_at + size).
+export const MAX_PROJECT_BYTES = 700 * 1024 * 1024;
+export const MAX_DAILY_BYTES = 2 * 1024 * 1024 * 1024;
+
 export async function handleSavesList(env, ctx) {
   // Opportunistic cleanup of projects past their retention window, so a stale
   // save never lingers even if the cron schedule isn't configured.
@@ -85,7 +92,33 @@ export async function handleSavesCreate(request, env) {
   }
 
   const fspText = JSON.stringify(snap);
-  let sizeBytes = new TextEncoder().encode(fspText).length;
+  const fspBytes = new TextEncoder().encode(fspText).length;
+
+  // Total project size = the .fsp JSON + every declared asset's byte size.
+  let assetBytes = 0;
+  const validAssets = [];
+  for (const a of assets) {
+    const key = String(a?.key || '');
+    if (!/^[\w.-]+$/.test(key)) continue;
+    assetBytes += Math.max(0, Number(a.size) || 0);
+    validAssets.push({ key });
+  }
+  const sizeBytes = fspBytes + assetBytes;
+
+  // Enforce the per-project cap (700MB) before reserving anything.
+  if (sizeBytes > MAX_PROJECT_BYTES) {
+    return error(`Project too large (max ${Math.round(MAX_PROJECT_BYTES / (1024 * 1024))} MB)`, 413);
+  }
+
+  // Enforce the per-day total cap (2GB). Usage for "today" is the sum of every
+  // existing project created today; a deleted project drops out automatically.
+  const today = nowIso().slice(0, 10);
+  const usedToday = metas
+    .filter(m => String(m.created_at || '').slice(0, 10) === today)
+    .reduce((sum, m) => sum + (Number(m.size_bytes) || 0), 0);
+  if (usedToday + sizeBytes > MAX_DAILY_BYTES) {
+    return error(`Daily upload limit reached (max ${Math.round(MAX_DAILY_BYTES / (1024 * 1024 * 1024))} GB/day)`, 429);
+  }
 
   // The .fsp is small JSON, so it goes straight through the Worker.
   await env.BUCKET.put(objectKey(slug, 'project.fsp'), fspText, {
@@ -94,10 +127,7 @@ export async function handleSavesCreate(request, env) {
 
   // Each declared asset gets a presigned PUT URL; the browser uploads to R2.
   const uploads = [];
-  for (const a of assets) {
-    const key = String(a?.key || '');
-    if (!/^[\w.-]+$/.test(key)) continue;
-    sizeBytes += Math.max(0, Number(a.size) || 0);
+  for (const { key } of validAssets) {
     uploads.push({ key, url: await presignPut(env, objectKey(slug, key), { expires: 3600 }) });
   }
 

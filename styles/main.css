@@ -230,9 +230,11 @@ code {
 .viewer-mode .divider,
 .viewer-mode #btn-save-project,
 .viewer-mode #btn-open-project,
-.viewer-mode #view-2d,
-.viewer-mode .view-hint { display: none !important; }
+.viewer-mode #btn-share-project,
+.viewer-mode #view-2d { display: none !important; }
 .viewer-mode .workspace { flex: 1; }
+/* The 3D navigation guide HUD stays visible in view-only mode (same as the
+   editor); the 2D view that carries the other hint is hidden anyway. */
 /* Hide the left toolbar entirely (camera presets, grid, overlay are editing
    affordances) and keep only the FOV row of the right toolbar. */
 .viewer-mode .view-toolbar:not(.view-toolbar-right) { display: none !important; }
@@ -880,6 +882,29 @@ code {
 }
 .scene-remove:hover { background: rgba(224,59,59,0.18); color: #ff6b6b; }
 .viewer-mode .scene-remove { display: none !important; }
+
+/* Master audio control — sits inside the scene HUD, beside the scene picker.
+   Click toggles master mute; hovering reveals a horizontal volume slider. */
+.scene-hud .scene-sep { width: 1px; height: 18px; background: var(--border-md); margin: 0 2px; }
+.master-audio-wrap { position: relative; display: inline-flex; align-items: center; }
+.master-audio-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 26px; height: 26px; padding: 0;
+  background: transparent; border: 1px solid transparent; color: var(--text);
+  border-radius: 6px; cursor: pointer; transition: all 120ms;
+}
+.master-audio-btn:hover { background: var(--sel-soft); border-color: var(--border-md); }
+.master-audio-btn.is-off { color: var(--muted); }
+.master-audio-vol {
+  position: absolute; bottom: calc(100% + 8px); left: 50%; transform: translateX(-50%);
+  display: none; align-items: center;
+  padding: 8px 10px; border-radius: var(--r-sm);
+  background: var(--bg-chrome); border: 1px solid var(--border);
+  box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+}
+.master-audio-wrap:hover .master-audio-vol,
+.master-audio-vol.is-open { display: flex; }
+.master-audio-vol input[type=range] { width: 110px; accent-color: var(--accent); }
 
 
 /* ============ 2D Editor toolbar ============ */
