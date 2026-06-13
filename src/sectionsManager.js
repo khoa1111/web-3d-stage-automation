@@ -785,7 +785,14 @@ export class SectionsManager {
     const modelOk = this._currentModelCovers(meshUuids, meshNames);
 
     if (snap.assets?.model && !modelOk) {
-      await this._loadEmbeddedModel(snap.assets.model);
+      try {
+        await this._loadEmbeddedModel(snap.assets.model);
+      } catch (e) {
+        // Don't abort the whole restore (which would leave an empty viewport
+        // with no explanation) — surface the failure and let the user retry.
+        console.error('[restore] model load failed:', e);
+        toast(t('toast.openFailed', { err: e.message || 'model asset unavailable' }), 'error', 8000);
+      }
     } else if (!modelOk && (meshUuids.size > 0 || meshNames.size > 0)) {
       const picked = await this._promptForModelFile();
       if (picked) await this._hooks.loadModelFromFile?.(picked);
@@ -827,9 +834,35 @@ export class SectionsManager {
   }
 
   async _loadEmbeddedModel(modelAsset) {
-    const blob = await (await fetch(modelAsset.data)).blob();
+    const res = await this._fetchAssetWithRetry(modelAsset.data);
+    if (!res) throw new Error(`could not fetch model asset (${modelAsset.name || 'model'})`);
+    const blob = await res.blob();
     const file = new File([blob], modelAsset.name, { type: modelAsset.type || '' });
     await this._hooks.loadModelFromFile?.(file);
+  }
+
+  // Fetch a served asset (data URL or /api/saves/<slug>/asset/<key>) with a few
+  // retries. Right after a publish, the very next page load can momentarily get
+  // a 404 for a just-uploaded asset (read-after-write lag on the object store),
+  // which previously left the viewport empty. Backing off and retrying makes the
+  // reload reliable. Returns the ok Response, or null if it never became ready.
+  async _fetchAssetWithRetry(url, attempts = 5) {
+    if (typeof url === 'string' && url.startsWith('data:')) {
+      try { const r = await fetch(url); if (r.ok) return r; } catch {}
+      return null;
+    }
+    let delay = 400;
+    for (let i = 0; i < attempts; i++) {
+      try {
+        const r = await fetch(url, { cache: 'no-store' });
+        if (r.ok) return r;
+        // 404 / 5xx right after publish → not readable yet; back off and retry.
+        if (r.status !== 404 && r.status < 500) return null;
+      } catch { /* network blip — retry */ }
+      if (i < attempts - 1) await new Promise((res) => setTimeout(res, delay));
+      delay = Math.min(delay * 2, 3000);
+    }
+    return null;
   }
 
   // Show a small modal asking the user to select the original 3D model.
@@ -934,7 +967,9 @@ export class SectionsManager {
   async _restoreGroupMedia(entries) {
     for (const e of entries) {
       try {
-        const blob = await (await fetch(e.data)).blob();
+        const res = await this._fetchAssetWithRetry(e.data);
+        if (!res) throw new Error('media asset unavailable');
+        const blob = await res.blob();
         const file = new File([blob], e.name || 'media', { type: e.type || '' });
         this.editor.setActiveGroup(e.group);
         await this._hooks.loadMapledFromFile?.(file);

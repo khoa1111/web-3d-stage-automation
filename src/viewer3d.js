@@ -20,9 +20,12 @@ export class Viewer3D extends EventTarget {
     this.camera = new THREE.PerspectiveCamera(45, 1, 0.1, 5000);
     this.camera.position.set(22, 18, 22);
 
-    // preserveDrawingBuffer lets captureThumbnail() read the rendered frame back
-    // for the Share dialog's viewport snapshot.
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+    // preserveDrawingBuffer is intentionally OFF: it carries a per-frame GPU
+    // cost on every rendered frame, for a feature (the Share thumbnail) used
+    // only when the dialog opens. captureThumbnail() instead renders one fresh
+    // frame and reads it back synchronously in the same task, which works
+    // without preserving the buffer.
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: false });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
