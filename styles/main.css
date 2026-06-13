@@ -1224,8 +1224,14 @@ dialog::backdrop { background: rgba(0,0,0,0.65); backdrop-filter: blur(4px); }
   border: 1px solid rgba(234,95,40,0.25); border-radius: var(--r-sm);
   padding: 8px 10px;
 }
+.share-cred-wrap { display: flex; flex-direction: column; gap: 7px; }
 .share-cred { display: flex; gap: 10px; }
 .share-cred .share-field { flex: 1; }
+.share-cred-hint {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 11.5px; line-height: 1.4; color: var(--muted);
+}
+.share-cred-hint svg { flex: none; color: var(--accent-2); }
 .share-grid { display: flex; gap: 16px; align-items: flex-start; }
 .share-left { flex: 1; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .share-left.is-disabled { opacity: 0.5; pointer-events: none; }

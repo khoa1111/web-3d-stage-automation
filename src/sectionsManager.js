@@ -440,15 +440,21 @@ export class SectionsManager {
     const suggestSlug = shared ? lockedSlug : this._shareSlugify(suggestName);
 
     const credBlock = (!authed && !shared) ? `
-          <div class="share-cred">
-            <label class="share-field">
-              <span>${this._txt('adv.user', 'Username')}</span>
-              <input id="share-user" type="text" autocomplete="username" />
-            </label>
-            <label class="share-field">
-              <span>${this._txt('adv.pass', 'Password')}</span>
-              <input id="share-pass" type="password" autocomplete="current-password" />
-            </label>
+          <div class="share-cred-wrap">
+            <div class="share-cred">
+              <label class="share-field">
+                <span>${this._txt('adv.user', 'Username')}</span>
+                <input id="share-user" type="text" autocomplete="username" />
+              </label>
+              <label class="share-field">
+                <span>${this._txt('adv.pass', 'Password')}</span>
+                <input id="share-pass" type="password" autocomplete="current-password" />
+              </label>
+            </div>
+            <small class="share-cred-hint">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+              <span>${this._txt('share.credHint', 'Username & password: the Wi-Fi name and password at Felic Studio.')}</span>
+            </small>
           </div>` : '';
 
     const disAttr = shared ? 'disabled' : '';
