@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "web-3d-stage-automation",
+  "name": "claude-3dweb-testing",
   "main": "worker.js",
   "compatibility_date": "2026-05-31",
   "observability": {
