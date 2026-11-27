@@ -141,7 +141,7 @@ export class UI {
         ${iconHtml}
         <span class="obj-name" title="${escHtml(name)}">${escHtml(name)}</span>
         <button class="obj-vis ${visible ? '' : 'is-hidden'}" title="${escAttr(t(visible ? 'obj.hide.title' : 'obj.show.title'))}">${_eyeIcon(visible)}</button>
-        <button class="break-object" type="button" title="${escAttr(t('obj.break'))}" ${!isGroup && ledStatus === 'full' ? 'disabled' : ''}>${escHtml(t('obj.break'))}</button>
+        <button class="break-object obj-vis" type="button" aria-label="${escAttr(t('obj.break'))}" title="${escAttr(t('obj.break'))}" ${!isGroup && ledStatus === 'full' ? 'disabled' : ''}><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 14V9L3 4m0 4V4h4M8 9l5-5m-4 0h4v4"/></svg></button>
         <button class="toggle-led" title="${ledStatus === 'full' ? t('led.remove.title') : 'Mark as LED'}">${toggleLabel}</button>
       `;
 
@@ -180,7 +180,7 @@ export class UI {
         }
       });
 
-      li.querySelector('.obj-vis').addEventListener('click', (e) => {
+      li.querySelector('.obj-vis:not(.break-object)').addEventListener('click', (e) => {
         e.stopPropagation();
         this._toggleNodeVisible(node);
       });
