@@ -1204,16 +1204,23 @@ export class Editor2D extends EventTarget {
     const dpr = this._offDpr;
     const main = this.ctx;
 
-    const bg = this._bgCtx;
-    bg.setTransform(dpr, 0, 0, dpr, 0, 0);
-    bg.clearRect(0, 0, W, H);
-    bg.save();
-    bg.translate(this.viewTx, this.viewTy);
-    bg.scale(this.viewScale, this.viewScale);
-    this.ctx = bg;
-    this._drawGrid(W, H);
-    this.ctx = main;
-    bg.restore();
+    const gridKey = [W, H, dpr, this.viewTx, this.viewTy, this.viewScale, this.gridSize].join('/');
+    if (gridKey !== this._gridCacheKey) {
+      const bg = this._bgCtx;
+      bg.setTransform(dpr, 0, 0, dpr, 0, 0);
+      bg.clearRect(0, 0, W, H);
+      bg.save();
+      bg.translate(this.viewTx, this.viewTy);
+      bg.scale(this.viewScale, this.viewScale);
+      this.ctx = bg;
+      this._drawGrid(W, H);
+      this.ctx = main;
+      bg.restore();
+      this._gridCacheKey = gridKey;
+    }
+    this._flippedLeds = this._activeGroupLeds().filter(led =>
+      !led.hidden && (led.map2d.flipH || led.map2d.flipV)
+    );
 
     const fg = this._fgCtx;
     fg.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1272,9 +1279,8 @@ export class Editor2D extends EventTarget {
     if (!map?.image) return;
     const ctx = this.ctx;
     const size = this._mapledNaturalSize(map.image);
-    for (const led of this._activeGroupLeds()) {
+    for (const led of this._flippedLeds) {
       const m = led.map2d;
-      if (led.hidden || (!m.flipH && !m.flipV)) continue;
       const cx = m.x + m.w / 2, cy = m.y + m.h / 2;
       const angle = m.rotation || 0;
       ctx.save();

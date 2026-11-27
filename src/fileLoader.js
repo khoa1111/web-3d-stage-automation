@@ -5,7 +5,7 @@ import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { ColladaLoader } from 'three/addons/loaders/ColladaLoader.js';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { t } from './i18n.js';
-import { readFileAsArrayBuffer, readFileAsText, readFileAsDataURL } from './utils.js';
+import { readFileAsArrayBuffer, readFileAsText } from './utils.js';
 
 export async function loadModelFromFile(file) {
   const ext = file.name.split('.').pop().toLowerCase();
@@ -57,14 +57,8 @@ async function loadSKP(file) {
 }
 
 async function loadGLTF(file) {
-  const url = await readFileAsDataURL(file);
-  const loader = new GLTFLoader();
-  return new Promise((resolve, reject) => {
-    loader.load(url, (gltf) => {
-      const root = gltf.scene || gltf.scenes[0];
-      resolve({ root, fileName: file.name });
-    }, undefined, (e) => reject(e));
-  });
+  const gltf = await new GLTFLoader().parseAsync(await file.arrayBuffer(), '');
+  return { root: gltf.scene || gltf.scenes[0], fileName: file.name };
 }
 
 async function loadOBJ(file) {

@@ -84,7 +84,7 @@ function setMode(mode) {
 
   viewer.setActive(isThree);
   if (isThree) requestAnimationFrame(() => viewer.resize());
-  else requestAnimationFrame(() => { editor.resize(); editor.render(); });
+  else requestAnimationFrame(() => { editor.resize(); });
 }
 
 function updateModeStatus() {
@@ -440,7 +440,6 @@ class VideoSync {
 
   refresh() {
     // Collect every group's video element (deduplicated).
-    this._cleanupListeners();
     const seen = new Set();
     const vs = [];
     for (const [, g] of editor.groupsWithState()) {
@@ -449,6 +448,12 @@ class VideoSync {
         vs.push(g.image);
       }
     }
+    if (vs.length && vs.length === this.videos.length && vs.every((v, i) => this.videos[i] === v)) {
+      this._renderControls();
+      if (this.isPlaying() && this._timeline().length) this._startTick();
+      return;
+    }
+    this._cleanupListeners();
     this.videos = vs;
 
     if (!this.videos.length) {
