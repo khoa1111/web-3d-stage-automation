@@ -10,7 +10,7 @@ Dự án là một trang web tĩnh, chạy hoàn toàn trên trình duyệt — 
 
 - **Import file 3D từ SketchUp** ở các định dạng phổ thông SketchUp xuất ra:
   `.gltf` / `.glb` (khuyến nghị), `.dae` (Collada – mặc định của SketchUp), `.obj`, `.fbx`.
-  > File `.skp` gốc của SketchUp dùng định dạng đóng nên phải Export sang một trong các định dạng trên trong SketchUp trước khi import.
+  > Có thể mở trực tiếp file `.skp`. Trình duyệt dùng OpenSKP để chuyển file sang GLB ngay trên thiết bị; dự án có kèm mô hình sẽ lưu bản GLB đã chuyển đổi.
 - **3D Viewer** với điều khiển quỹ đạo (xoay, pan, zoom), preset camera (Front / Top / Left / Right / Iso), bật/tắt lưới và wireframe.
 - **Click-to-select**: click thẳng vào tấm LED trong khung 3D để đánh dấu thành "LED panel".
 - **Tự động phát hiện LED** dựa trên tên object / material.
@@ -56,9 +56,8 @@ Mở trình duyệt vào <http://localhost:8080>.
 
 ## 3. Quy trình sử dụng
 
-1. **Xuất file từ SketchUp** sang `.dae` hoặc `.gltf`:
-   File → Export → 3D Model → chọn định dạng `.dae` (Collada) hoặc cài plugin GLTF.
-2. **Import vào website**: bấm **📂 Mở file 3D** (hoặc kéo thả file vào trang).
+1. **Chuẩn bị mô hình**: lưu file `.skp` trong SketchUp hoặc dùng bản xuất `.glb`, `.gltf`, `.dae`, `.obj` hay `.fbx`.
+2. **Import vào website**: kéo thả mô hình vào trang hoặc bấm **📂 Mở file 3D**.
 3. **Chọn các tấm LED**:
    - Click trực tiếp vào tấm LED trong khung 3D, hoặc
    - Bấm **🔎 Tự động phát hiện LED** ở sidebar trái, hoặc
@@ -83,7 +82,7 @@ Mở trình duyệt vào <http://localhost:8080>.
 │   └── main.css            # Toàn bộ style (dark UI)
 ├── src/
 │   ├── main.js             # Bootstrap + wiring
-│   ├── fileLoader.js       # Loader cho gltf/obj/dae/fbx
+│   ├── fileLoader.js       # Loader cho skp/glb/gltf/obj/dae/fbx
 │   ├── viewer3d.js         # Three.js scene, picking, camera presets
 │   ├── editor2d.js         # Canvas 2D editor (drag/resize/rotate/marquee/preview)
 │   ├── ledManager.js       # State LED + serialize/restore + auto-arrange

@@ -96,8 +96,8 @@ async function handle3DFile(file) {
   if (!file) return;
   showLoading(`${t('toast.loaded')} ${file.name}…`);
   try {
-    const { root, fileName } = await loadModelFromFile(file);
-    _currentModelFile = file;
+    const { root, fileName, modelFile = file } = await loadModelFromFile(file);
+    _currentModelFile = modelFile;
     afterModelLoaded(root, fileName);
     toast(`${t('toast.loaded')} ${fileName}`, 'success');
   } catch (err) {

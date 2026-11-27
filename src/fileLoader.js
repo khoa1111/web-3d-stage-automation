@@ -1,13 +1,4 @@
 // Loads a 3D scene from user-supplied files.
-//
-// SketchUp's native .skp format is closed and cannot be parsed in-browser
-// without a heavy proprietary SDK. Standard practice (and what we instruct
-// the user to do) is to export from SketchUp to one of the open formats below
-// before importing here:
-//   * .gltf / .glb  – preferred, smallest & fastest
-//   * .dae          – Collada, SketchUp's default export
-//   * .obj          – widely supported
-//   * .fbx          – via FBXLoader
 
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
@@ -28,13 +19,39 @@ export async function loadModelFromFile(file) {
     case 'fbx':
       return loadFBX(file);
     case 'skp':
-      throw new Error(
-        'File .skp gốc của SketchUp không thể đọc trực tiếp. ' +
-        'Hãy mở trong SketchUp và Export sang .dae / .gltf / .obj / .fbx, rồi import lại.'
-      );
+      return loadSKP(file);
     default:
       throw new Error(`Định dạng "${ext}" không được hỗ trợ.`);
   }
+}
+
+async function loadSKP(file) {
+  const worker = new Worker(new URL('./skpWorker.js', import.meta.url), { type: 'module' });
+  let bytes;
+  try {
+    bytes = await new Promise((resolve, reject) => {
+      worker.onmessage = ({ data }) => {
+        if (data.error) {
+          reject(new Error(data.error));
+        } else {
+          resolve(data.bytes);
+        }
+      };
+      worker.onerror = (event) => reject(new Error(event.message || 'SketchUp conversion worker failed.'));
+      worker.onmessageerror = () => reject(new Error('Could not read the converted SketchUp model.'));
+      worker.postMessage(file);
+    });
+  } catch (error) {
+    throw new Error(`Could not convert "${file.name}": ${error.message}`, { cause: error });
+  } finally {
+    worker.terminate();
+  }
+
+  const modelFile = new File([bytes], file.name.replace(/\.skp$/i, '.glb'), {
+    type: 'model/gltf-binary',
+  });
+  const gltf = await new GLTFLoader().parseAsync(bytes.buffer, '');
+  return { root: gltf.scene || gltf.scenes[0], fileName: file.name, modelFile };
 }
 
 async function loadGLTF(file) {
