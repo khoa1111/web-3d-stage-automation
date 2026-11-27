@@ -9,7 +9,7 @@ const VERT = `
   uniform bool uModelUV;
   varying vec2 vUv;
   void main() {
-    vec2 local = uModelUV ? uv : (vec2(dot(position,uHorizontal), dot(position,uVertical)) - uOrigin) / uExtent;
+    vec2 local = uModelUV ? clamp(uv, 0.0, 1.0) : (vec2(dot(position,uHorizontal), dot(position,uVertical)) - uOrigin) / uExtent;
     vec2 delta = (vec2(local.x, 1.0-local.y) - 0.5) * uSize * uPanelSign;
     float c = cos(uAngle), s = sin(uAngle);
     vec2 point = uCenter + vec2(c*delta.x-s*delta.y, s*delta.x+c*delta.y);
@@ -34,6 +34,31 @@ const FRAG = `
     gl_FragColor = color;
   }
 `;
+
+// SketchUp material UVs may repeat or use an offset outside one texture tile.
+// A Mapled rectangle represents a single crop; those UVs need planar projection.
+const cropUvCache = new WeakMap();
+function hasCropUV(geometry) {
+  const uv = geometry.getAttribute('uv');
+  if (!uv || !uv.count) return false;
+  const version = uv.isInterleavedBufferAttribute ? uv.data.version : uv.version;
+  const cached = cropUvCache.get(uv);
+  if (cached && cached.version === version) return cached.valid;
+  let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+  let valid = true;
+  for (let i = 0; i < uv.count; i++) {
+    const u = uv.getX(i), v = uv.getY(i);
+    if (!(u >= -0.0001 && u <= 1.0001 && v >= -0.0001 && v <= 1.0001)) {
+      valid = false;
+      break;
+    }
+    minU = Math.min(minU, u); maxU = Math.max(maxU, u);
+    minV = Math.min(minV, v); maxV = Math.max(maxV, v);
+  }
+  valid = valid && maxU - minU > 0.0001 && maxV - minV > 0.0001;
+  cropUvCache.set(uv, { version, valid });
+  return valid;
+}
 
 export class MapledOverlay3D {
   constructor(scene, ledManager, editor, viewer = null) {
@@ -162,7 +187,7 @@ export class MapledOverlay3D {
     u.uVertical.value.set(0,0,0)[vertical.key] = sign;
     u.uOrigin.value.set(box.min[horizontal.key], sign > 0 ? box.min[vertical.key] : -box.max[vertical.key]);
     u.uExtent.value.set(Math.max(horizontal.extent, 1e-9), Math.max(vertical.extent, 1e-9));
-    u.uModelUV.value = !!map.useModelUVW && !!geo.getAttribute('uv');
+    u.uModelUV.value = !!map.useModelUVW && hasCropUV(geo);
     u.uCenter.value.set(rect.x + rect.w/2 - map.x, rect.y + rect.h/2 - map.y);
     u.uSize.value.set(rect.w, rect.h);
     u.uPanelSign.value.set(rect.flipH ? -1 : 1, rect.flipV ? -1 : 1);
