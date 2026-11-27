@@ -176,6 +176,9 @@ const DICT = {
     'status.mode.2d': 'Mapping 2D',
 
     'toast.loaded': 'Đã nạp',
+    'skp.converterUnavailable': 'Không tải được bộ chuyển đổi SketchUp. Kiểm tra kết nối mạng rồi thử lại.',
+    'skp.empty': 'File SketchUp không có hình học bề mặt để nhập.',
+    'skp.failed': 'Không đọc được file SketchUp. Hãy thử xuất sang .glb hoặc .dae rồi nhập lại.',
     'toast.aligned': 'Đã đồng bộ vị trí 2D theo bố cục 3D',
     'toast.alignedShapes': 'Đã căn chỉnh ({shapes})',
     'toast.alignCuts': 'cắt {n} cạnh',
@@ -433,6 +436,9 @@ const DICT = {
     'status.mode.2d': '2D Mapping',
 
     'toast.loaded': 'Loaded',
+    'skp.converterUnavailable': 'Could not load the SketchUp converter. Check your internet connection and try again.',
+    'skp.empty': 'The SketchUp file contains no mesh geometry to import.',
+    'skp.failed': 'Could not read the SketchUp file. Try exporting it as .glb or .dae and importing again.',
     'toast.aligned': 'Aligned 2D positions from 3D layout',
     'toast.alignedShapes': 'Aligned ({shapes})',
     'toast.alignCuts': '{n} edge(s) cut',

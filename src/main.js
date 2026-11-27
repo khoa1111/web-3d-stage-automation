@@ -124,7 +124,12 @@ function countMeshes(root) {
   return n;
 }
 
-$('#file-3d').addEventListener('change', (e) => handle3DFile(e.target.files[0]));
+$('#file-3d').addEventListener('change', (e) => {
+  const input = e.currentTarget;
+  const file = input.files[0];
+  input.value = '';
+  handle3DFile(file);
+});
 
 // ============ Mapled image / video ============
 let _mapledObjectUrls = []; // we keep a few for per-group videos

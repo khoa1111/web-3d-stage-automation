@@ -4,6 +4,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { ColladaLoader } from 'three/addons/loaders/ColladaLoader.js';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+import { t } from './i18n.js';
 import { readFileAsArrayBuffer, readFileAsText, readFileAsDataURL } from './utils.js';
 
 export async function loadModelFromFile(file) {
@@ -31,18 +32,19 @@ async function loadSKP(file) {
   try {
     bytes = await new Promise((resolve, reject) => {
       worker.onmessage = ({ data }) => {
-        if (data.error) {
-          reject(new Error(data.error));
+        if (data.errorCode) {
+          const message = t(data.errorCode);
+          reject(new Error(data.detail ? `${message} (${data.detail})` : message));
         } else {
           resolve(data.bytes);
         }
       };
-      worker.onerror = (event) => reject(new Error(event.message || 'SketchUp conversion worker failed.'));
-      worker.onmessageerror = () => reject(new Error('Could not read the converted SketchUp model.'));
+      worker.onerror = (event) => reject(new Error(event.message || t('skp.failed')));
+      worker.onmessageerror = () => reject(new Error(t('skp.failed')));
       worker.postMessage(file);
     });
   } catch (error) {
-    throw new Error(`Could not convert "${file.name}": ${error.message}`, { cause: error });
+    throw new Error(`"${file.name}": ${error.message}`, { cause: error });
   } finally {
     worker.terminate();
   }
