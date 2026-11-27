@@ -77,6 +77,9 @@ export class Editor2D extends EventTarget {
     this._dragLed = null;
     this._dragGroup = null;   // [{led, x0, y0}] for moving a multi-selection together
     this._dragStart = null;
+    this._pendingLedMove = null;
+    this._ledMoveFrame = null;
+    this._ledEdited = false;
     this._lastPointer = null;
     this._marquee = null;     // { wx0, wy0, wx1, wy1, additive, base, moved }
 
@@ -704,7 +707,7 @@ export class Editor2D extends EventTarget {
   _bind() {
     const c = this.canvas;
     c.addEventListener('pointerdown', (e) => this._onDown(e));
-    c.addEventListener('pointermove', (e) => this._onMove(e));
+    c.addEventListener('pointermove', (e) => this._queueMove(e));
     c.addEventListener('pointerup', (e) => this._onUp(e));
     c.addEventListener('pointercancel', (e) => this._onUp(e));
     c.addEventListener('wheel', (e) => this._onWheel(e), { passive: false });
@@ -783,7 +786,23 @@ export class Editor2D extends EventTarget {
     }
   }
 
-  _onMove(e) {
+  _queueMove(e) {
+    if (!this._dragLed) {
+      this._onMove(e);
+      return;
+    }
+
+    this._pendingLedMove = e;
+    if (this._ledMoveFrame !== null) return;
+    this._ledMoveFrame = requestAnimationFrame(() => {
+      this._ledMoveFrame = null;
+      const move = this._pendingLedMove;
+      this._pendingLedMove = null;
+      this._onMove(move);
+    });
+  }
+
+  _onMove(e, redraw = true) {
     const rect = this.canvas.getBoundingClientRect();
     const px = e.clientX - rect.left, py = e.clientY - rect.top;
     this._lastPointer = { px, py };
@@ -858,8 +877,8 @@ export class Editor2D extends EventTarget {
       this._applyResize(led, this._mode.slice('resize-'.length), w, e.shiftKey);
     }
 
-    this.ledManager._emit('change');
-    this.dispatchEvent(new CustomEvent('led-edited', { detail: led }));
+    this._ledEdited = true;
+    if (redraw) this.render();
   }
 
   _applyMapledTransform(world) {
@@ -953,6 +972,16 @@ export class Editor2D extends EventTarget {
   }
 
   _onUp(e) {
+    if (this._ledMoveFrame !== null) {
+      cancelAnimationFrame(this._ledMoveFrame);
+      this._ledMoveFrame = null;
+      const move = this._pendingLedMove;
+      this._pendingLedMove = null;
+      this._onMove(move, false);
+    }
+    const editedLed = this._ledEdited ? this._dragLed : null;
+    this._ledEdited = false;
+
     try { this.canvas.releasePointerCapture(e.pointerId); } catch {}
     // Finish a marquee: a click without drag clears the selection (unless additive).
     if (this._mode === 'marquee') {
@@ -968,7 +997,13 @@ export class Editor2D extends EventTarget {
     this._dragStart = null;
     this.container.classList.remove('panning');
     this._updateCursor(this._lastPointer?.px ?? 0, this._lastPointer?.py ?? 0);
-    this.render();
+    // Commit once so the 3D overlay, project state, and sidebars update together.
+    if (editedLed) {
+      this.ledManager._emit('change');
+      this.dispatchEvent(new CustomEvent('led-edited', { detail: editedLed }));
+    } else {
+      this.render();
+    }
   }
 
   _onWheel(e) {
