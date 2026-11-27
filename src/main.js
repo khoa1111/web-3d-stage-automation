@@ -810,6 +810,7 @@ $('#auto-arrange').addEventListener('click', () => {
   if (!ledManager.list().length) { toast(t('toast.noLeds'), 'warn'); return; }
   undo.pushSnapshot('auto-arrange');
   const shape = $('#shape-mode')?.value || 'auto';
+  if (shape === 'auto' && alignStageMapled()) return;
   const report = ledManager.autoAlignShapes(120, shape);
   // After re-positioning every LED, the previously fitted mapled is almost
   // certainly off the new layout — re-fit so the "Mask" preview and the 3D
@@ -819,6 +820,60 @@ $('#auto-arrange').addEventListener('click', () => {
   editor.resetView();
   reportAlign(report);
 });
+
+// Pixel bounds in the supplier's 6400 × 2176 map. L3 and R3 use the
+// bounding boxes of their open-sided frames, including the interior cutout.
+const stageMapRegions = {
+  L1: [0, 320, 768, 1536], R1: [5632, 320, 768, 1536],
+  L2: [896, 384, 640, 1408], R2: [4864, 384, 640, 1408],
+  L3: [768, 0, 1152, 2176], R3: [4480, 0, 1152, 2176],
+  LOGO: [2688, 0, 1024, 384], BOXT: [2432, 384, 768, 768],
+  BOXL: [2432, 1152, 768, 768], BOXR: [3200, 1152, 768, 768],
+  BL: [1920, 1920, 640, 256], B: [2560, 1920, 1280, 256],
+  BR: [3840, 1920, 640, 256],
+};
+
+function alignStageMapled() {
+  const map = editor._currentMapled();
+  if (!map?.image?.naturalWidth || map.rotation || map.flipH || map.flipV) return false;
+  const { naturalWidth: w, naturalHeight: h } = map.image;
+  if (Math.abs(w / h - 6400 / 2176) > 0.015) return false;
+  // Distinguish this layout from other maps of the same resolution.
+  const canvas = document.createElement('canvas');
+  canvas.width = 50;
+  canvas.height = 17;
+  const ctx = canvas.getContext('2d');
+  let pixels;
+  try {
+    ctx.drawImage(map.image, 0, 0, 50, 17);
+    pixels = ctx.getImageData(0, 0, 50, 17).data;
+  } catch { return false; }
+  const samples = [[2, 5, 0], [47, 5, 0], [13, 7, 2], [35, 7, 2], [23, 1, 1]];
+  if (!samples.every(([x, y, channel]) => {
+    const i = (y * 50 + x) * 4;
+    return pixels[i + channel] > Math.max(pixels[i + (channel + 1) % 3], pixels[i + (channel + 2) % 3]) + 25;
+  })) return false;
+
+  const leds = editor._activeGroupLeds().filter(led => !led.hidden && !led.locked);
+  const matches = new Map();
+  for (const led of leds) {
+    const labels = led.name.toUpperCase().split(/[^A-Z0-9]+/).filter(token => Object.hasOwn(stageMapRegions, token));
+    if (labels.length !== 1) continue;
+    const label = labels[0];
+    matches.set(label, matches.has(label) ? null : led);
+  }
+  let count = 0;
+  for (const [label, led] of matches) {
+    if (!led) continue;
+    const [x, y, width, height] = stageMapRegions[label];
+    const sx = w * map.scale / 6400, sy = h * map.scale / 2176;
+    Object.assign(led.map2d, { x: map.x + x * sx, y: map.y + y * sy, w: width * sx, h: height * sy, rotation: 0 });
+    count++;
+  }
+  if (count) ledManager._emit('change');
+  toast(`Mapled: ${count}/${leds.length} LED`, count === leds.length && count ? 'success' : 'warn');
+  return true;
+}
 
 // Summarise the auto-align result: detected shapes, any cut edges, and whether
 // the validation checks (count / no-overlap) passed.
