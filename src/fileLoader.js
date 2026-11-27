@@ -1,9 +1,8 @@
 // Loads a 3D scene from user-supplied files.
 //
-// SketchUp's native .skp format is closed and cannot be parsed in-browser
-// without a heavy proprietary SDK. Standard practice (and what we instruct
-// the user to do) is to export from SketchUp to one of the open formats below
-// before importing here:
+// Native SketchUp .skp files are opened directly (see skpLoader.js, which
+// converts them to GLB in the browser via OpenSKP). Exported open formats are
+// also supported:
 //   * .gltf / .glb  – preferred, smallest & fastest
 //   * .dae          – Collada, SketchUp's default export
 //   * .obj          – widely supported
@@ -13,6 +12,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { ColladaLoader } from 'three/addons/loaders/ColladaLoader.js';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+import { loadSKP } from './skpLoader.js';
 import { readFileAsArrayBuffer, readFileAsText, readFileAsDataURL } from './utils.js';
 
 export async function loadModelFromFile(file) {
@@ -28,10 +28,7 @@ export async function loadModelFromFile(file) {
     case 'fbx':
       return loadFBX(file);
     case 'skp':
-      throw new Error(
-        'File .skp gốc của SketchUp không thể đọc trực tiếp. ' +
-        'Hãy mở trong SketchUp và Export sang .dae / .gltf / .obj / .fbx, rồi import lại.'
-      );
+      return loadSKP(file);
     default:
       throw new Error(`Định dạng "${ext}" không được hỗ trợ.`);
   }

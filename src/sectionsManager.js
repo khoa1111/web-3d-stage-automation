@@ -882,9 +882,9 @@ export class SectionsManager {
           <div class="dlg-header"><span>◆ ${this._txt('open.modelNeeded', 'Source 3D model needed')}</span></div>
           <div class="dlg-body" style="padding:16px 14px; display:flex; flex-direction:column; gap:12px; max-width:440px">
             <p style="margin:0; font-size:13px; line-height:1.5">
-              ${this._txt('open.modelNeeded.body', 'This project references a 3D model that isn\'t loaded yet. Select the original .dae / .gltf / .obj / .fbx file to restore the LED layout.')}
+              ${this._txt('open.modelNeeded.body', 'This project references a 3D model that isn\'t loaded yet. Select the original .skp / .dae / .gltf / .obj / .fbx file to restore the LED layout.')}
             </p>
-            <input id="dlg-pick-model" type="file" accept=".gltf,.glb,.obj,.dae,.fbx"
+            <input id="dlg-pick-model" type="file" accept=".skp,.gltf,.glb,.obj,.dae,.fbx"
                    style="background:var(--bg-input); border:1px solid var(--border); color:var(--fg); padding:8px; border-radius:6px"/>
           </div>
           <div class="dlg-footer">
