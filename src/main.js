@@ -25,6 +25,10 @@ const viewer = new Viewer3D(threeContainer, ledManager);
 const canvas2d = $('#canvas2d');
 const editor = new Editor2D(canvas2d, ledManager);
 const ui = new UI(ledManager, viewer, editor);
+ledManager.on('structure', () => {
+  viewer.refreshMeshIndex();
+  ui.setModel(viewer.modelRoot);
+});
 const undo = new UndoStack(ledManager, editor, { max: 5 });
 const sections = new SectionsManager(ledManager, viewer, editor, undo, {
   getModelFile: () => _currentModelFile,

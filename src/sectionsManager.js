@@ -782,7 +782,7 @@ export class SectionsManager {
     this.undo.pushSnapshot('before-load');
 
     const meshUuids = new Set((snap.leds || []).map(l => l.meshUuid).filter(Boolean));
-    const meshNames = new Set((snap.leds || []).map(l => l.name).filter(Boolean));
+    const meshNames = new Set((snap.leds || []).map(l => l.meshName || l.name).filter(Boolean));
 
     // Step 1: model. Three sources, in priority order:
     //   a) embedded `assets.model`
@@ -1072,6 +1072,7 @@ export class SectionsManager {
       savedAt: new Date().toISOString(),
       ledCount: this.ledManager.list().length,
       pixelPitch: this.ledManager.pixelPitch,
+      objectBreaks: [...this.ledManager.objectBreaks.keys()],
       selection: [...this.ledManager.selection],
       leds: this.ledManager.list().map(_serializeLed),
       view: {

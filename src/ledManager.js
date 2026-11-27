@@ -1,3 +1,4 @@
+import { breakObject, restoreBreaks } from './splitObject.js';
 // Central state for all LED panels detected/marked from the 3D model.
 //
 // Each LED record contains both 3D-space metadata (size from the bounding box,
@@ -29,6 +30,7 @@ export class LedManager extends EventTarget {
     this.selection = new Set();
     /** @type {THREE.Object3D|null} */
     this._modelRoot = null;
+    this.objectBreaks = new Map();
     /** Layout origin for new LEDs in 2D canvas (px). */
     this._next2dCursor = { x: 60, y: 60, rowHeight: 0 };
     this.pixelPitch = DEFAULT_PIXEL_PITCH;
@@ -58,6 +60,7 @@ export class LedManager extends EventTarget {
   }
 
   setModelRoot(root) {
+    this.objectBreaks.clear();
     this._modelRoot = root;
     this.clear();
   }
@@ -70,6 +73,14 @@ export class LedManager extends EventTarget {
     this._next2dCursor = { x: 60, y: 60, rowHeight: 0 };
     this._emit('change');
     this._emit('selection');
+  }
+
+  breakIntoParts(node, beforeChange) {
+    if (this.has(node.uuid)) return false;
+    if (!breakObject(node, this._modelRoot, this.objectBreaks, beforeChange)) return false;
+    this._emit('structure');
+    this._emit('change');
+    return true;
   }
 
   list() { return [...this.leds.values()]; }
@@ -524,10 +535,12 @@ export class LedManager extends EventTarget {
     return {
       v: 1,
       pixelPitch: this.pixelPitch,
+      objectBreaks: [...this.objectBreaks.keys()],
       selection: [...this.selection],
       leds: this.list().map((l) => ({
         id: l.id,
         meshUuid: l.meshUuid,
+        meshName: l._mesh?.name,
         name: l.name,
         color: l.color,
         realW: l.realW, realH: l.realH,
@@ -553,6 +566,11 @@ export class LedManager extends EventTarget {
     this._byMesh.clear();
     this.selection.clear();
 
+    if (snap.objectBreaks || this.objectBreaks.size) {
+      restoreBreaks(modelRoot, this.objectBreaks, snap.objectBreaks || []);
+      this._emit('structure');
+    }
+
     // Build mesh lookup maps.
     const byUuid = new Map();
     const byName = new Map();
@@ -570,7 +588,7 @@ export class LedManager extends EventTarget {
     for (const rawItem of snap.leds) {
       // Default new fields when restoring an older snapshot.
       const item = { group: '', locked: false, ...rawItem };
-      const mesh = byUuid.get(item.meshUuid) || byName.get(item.name);
+      const mesh = byUuid.get(item.meshUuid) || byName.get(item.meshName || item.name);
       if (mesh) {
         // Re-tint mesh, keeping the same material color from the snapshot.
         const origMat = mesh.material;
@@ -585,12 +603,13 @@ export class LedManager extends EventTarget {
         mesh.material = ledMat;
         const rec = {
           ...item,
+          meshUuid: mesh.uuid,
           _origMaterial: origMat,
           _mesh: mesh,
           restoreOriginalMaterial: () => { if (origMat) mesh.material = origMat; },
         };
         this.leds.set(item.id, rec);
-        this._byMesh.set(item.meshUuid, rec);
+        this._byMesh.set(mesh.uuid, rec);
       } else {
         // Orphan (no mesh in scene) — store for 2D-only rendering.
         this.leds.set(item.id, {

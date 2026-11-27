@@ -175,6 +175,8 @@ const DICT = {
     'status.mode.3d': '3D',
     'status.mode.2d': 'Mapping 2D',
 
+    'obj.break': 'Tách đối tượng',
+    'obj.noParts': 'Không tìm thấy phần riêng để tách.',
     'toast.loaded': 'Đã nạp',
     'skp.converterUnavailable': 'Không tải được bộ chuyển đổi SketchUp. Kiểm tra kết nối mạng rồi thử lại.',
     'skp.empty': 'File SketchUp không có hình học bề mặt để nhập.',
@@ -435,6 +437,8 @@ const DICT = {
     'status.mode.3d': '3D',
     'status.mode.2d': '2D Mapping',
 
+    'obj.break': 'Break apart',
+    'obj.noParts': 'No separable parts found in this object.',
     'toast.loaded': 'Loaded',
     'skp.converterUnavailable': 'Could not load the SketchUp converter. Check your internet connection and try again.',
     'skp.empty': 'The SketchUp file contains no mesh geometry to import.',
