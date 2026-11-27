@@ -533,7 +533,16 @@ export class UI {
       if (!isNaN(v)) this.ledManager.updateMap2d(led.id, { [key]: map(v) });
     });
 
-    $('#p-name').addEventListener('input', (e) => this.ledManager.rename(led.id, e.target.value));
+    const nameInput = $('#p-name');
+    // Commit on blur (or Enter) so typing does not rebuild the scene and UI.
+    nameInput.addEventListener('change', () => {
+      if (nameInput.value !== led.name) this.ledManager.rename(led.id, nameInput.value);
+    });
+    nameInput.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      nameInput.blur();
+    });
     $('#p-color').addEventListener('input', (e) => this.ledManager.update(led.id, { color: e.target.value }));
     $('#p-group').addEventListener('change', (e) => {
       window.__app?.undo?.pushSnapshot('group-change');
