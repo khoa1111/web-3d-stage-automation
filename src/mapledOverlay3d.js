@@ -4,12 +4,13 @@ import * as THREE from 'three';
 const VERT = `
   uniform vec3 uHorizontal, uVertical;
   uniform vec2 uOrigin, uExtent, uCenter, uSize, uMapSize;
+  uniform vec2 uPanelSign;
   uniform float uAngle;
   uniform bool uModelUV;
   varying vec2 vUv;
   void main() {
     vec2 local = uModelUV ? uv : (vec2(dot(position,uHorizontal), dot(position,uVertical)) - uOrigin) / uExtent;
-    vec2 delta = (vec2(local.x, 1.0-local.y) - 0.5) * uSize;
+    vec2 delta = (vec2(local.x, 1.0-local.y) - 0.5) * uSize * uPanelSign;
     float c = cos(uAngle), s = sin(uAngle);
     vec2 point = uCenter + vec2(c*delta.x-s*delta.y, s*delta.x+c*delta.y);
     vUv = point / uMapSize;
@@ -127,6 +128,7 @@ export class MapledOverlay3D {
         uniforms: {
           uHorizontal: { value: new THREE.Vector3() }, uVertical: { value: new THREE.Vector3() },
           uOrigin: { value: new THREE.Vector2() }, uExtent: { value: new THREE.Vector2() },
+          uPanelSign: { value: new THREE.Vector2(1, 1) },
           uSize: { value: new THREE.Vector2() }, uCenter: { value: new THREE.Vector2() },
           uMapSize: { value: new THREE.Vector2() }, uFlip: { value: new THREE.Vector2() },
           uSrc: { value: null }, uAngle: { value: 0 }, uRot: { value: 0 }, uModelUV: { value: false },
@@ -163,6 +165,7 @@ export class MapledOverlay3D {
     u.uModelUV.value = !!map.useModelUVW && !!geo.getAttribute('uv');
     u.uCenter.value.set(rect.x + rect.w/2 - map.x, rect.y + rect.h/2 - map.y);
     u.uSize.value.set(rect.w, rect.h);
+    u.uPanelSign.value.set(rect.flipH ? -1 : 1, rect.flipV ? -1 : 1);
     u.uMapSize.value.set(w * map.scale, h * map.scale);
     u.uAngle.value = rect.rotation || 0;
     u.uRot.value = map.rotation || 0;

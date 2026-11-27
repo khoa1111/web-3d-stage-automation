@@ -526,6 +526,8 @@ export class Editor2D extends EventTarget {
       const m = l.map2d;
       if (axis === 'h') m.x = (x0 + x1) - (m.x + m.w);
       else m.y = (y0 + y1) - (m.y + m.h);
+      if (axis === 'h') m.flipH = !m.flipH;
+      else m.flipV = !m.flipV;
       // Mirror any rotation so the panel orientation flips too.
       if (m.rotation) m.rotation = -m.rotation;
     }
@@ -1162,6 +1164,7 @@ export class Editor2D extends EventTarget {
     ctx.translate(this.viewTx, this.viewTy);
     ctx.scale(this.viewScale, this.viewScale);
     this._drawMapledLive();
+    this._drawFlippedPanels();
     ctx.restore();
 
     ctx.save();
@@ -1261,6 +1264,38 @@ export class Editor2D extends EventTarget {
     ctx.strokeStyle = 'rgba(129,172,255,0.4)';
     ctx.lineWidth = 1 / this.viewScale;
     ctx.strokeRect(cur.x, cur.y, sz.w * cur.scale, sz.h * cur.scale);
+  }
+
+  // Preview the reflected crop inside each flipped panel's rotated rectangle.
+  _drawFlippedPanels() {
+    const map = this._currentMapled();
+    if (!map?.image) return;
+    const ctx = this.ctx;
+    const size = this._mapledNaturalSize(map.image);
+    for (const led of this._activeGroupLeds()) {
+      const m = led.map2d;
+      if (led.hidden || (!m.flipH && !m.flipV)) continue;
+      const cx = m.x + m.w / 2, cy = m.y + m.h / 2;
+      const angle = m.rotation || 0;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(angle);
+      ctx.beginPath();
+      ctx.rect(-m.w / 2, -m.h / 2, m.w, m.h);
+      ctx.clip();
+      // Restore the cached grid so translucent pixels blend only once.
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+      ctx.drawImage(this._bgCanvas, 0, 0);
+      ctx.restore();
+      ctx.scale(m.flipH ? -1 : 1, m.flipV ? -1 : 1);
+      ctx.rotate(-angle);
+      ctx.translate(-cx, -cy);
+      ctx.globalAlpha = this._renderMode === 'preview' ? 1 : map.opacity;
+      this._drawMapledImage(map, size);
+      ctx.restore();
+    }
   }
 
   // The cached foreground: LED panels (setup) or the dark mask + LED borders
