@@ -209,6 +209,10 @@ export class MapledOverlay3D {
       fragmentShader: FRAG,
       transparent: true,
       depthWrite: false,
+      // Bias the overlay in camera depth so it works from either side.
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
       side: THREE.DoubleSide,
       toneMapped: false,
     });
@@ -258,10 +262,6 @@ export class MapledOverlay3D {
       srcMesh.updateWorldMatrix(true, false);
       const geo = srcMesh.geometry.clone();
       geo.applyMatrix4(srcMesh.matrixWorld); // → world space
-      // Nudge toward the front a hair so it doesn't z-fight neighbouring faces.
-      // (Along the normal, so it doesn't affect the planar UV projection below.)
-      const { worldN } = placement;
-      geo.translate(worldN.x * 0.002, worldN.y * 0.002, worldN.z * 0.002);
       const modelUV = geo.getAttribute('uv');
       cache = {
         meshUuid: srcMesh.uuid,
@@ -427,7 +427,6 @@ export class MapledOverlay3D {
       { ax: 'y', val: lsize.y, vec: new THREE.Vector3(0, 1, 0) },
       { ax: 'z', val: lsize.z, vec: new THREE.Vector3(0, 0, 1) },
     ].sort((a, b) => a.val - b.val);
-    const thin = axes[0];
     const inPlane = [axes[1], axes[2]].map(a => ({
       ...a,
       worldY: Math.abs(a.vec.clone().applyQuaternion(wq).y),
@@ -450,7 +449,8 @@ export class MapledOverlay3D {
 
     const worldU = wide.vec.clone().applyQuaternion(wq).normalize();
     const worldV = tall.vec.clone().applyQuaternion(wq).normalize();
-    const worldN = thin.vec.clone().applyQuaternion(wq).normalize();
+    // Quaternion conversion requires a right-handed basis for every axis order.
+    const worldN = new THREE.Vector3().crossVectors(worldU, worldV).normalize();
 
     const refWorldCenter = lcenter.clone().applyMatrix4(refMesh.matrixWorld);
 
@@ -466,7 +466,6 @@ export class MapledOverlay3D {
       .add(worldV.clone().multiplyScalar(-dyC * wppY));
 
     const planePos = refWorldCenter.clone().add(offset);
-    planePos.add(worldN.clone().multiplyScalar(0.002));
 
     const m = new THREE.Matrix4().makeBasis(worldU, worldV, worldN);
     const planeQuat = new THREE.Quaternion().setFromRotationMatrix(m);
@@ -476,7 +475,7 @@ export class MapledOverlay3D {
       height:    sz.h * cur.scale * wppY,
       position:  planePos,
       quaternion: planeQuat,
-      worldU, worldV, worldN,
+      worldU, worldV,
     };
   }
 
