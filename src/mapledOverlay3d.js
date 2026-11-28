@@ -7,9 +7,10 @@ const VERT = `
   uniform vec2 uPanelSign;
   uniform float uAngle;
   uniform bool uModelUV;
+  uniform vec2 uUVOrigin, uUVExtent;
   varying vec2 vUv;
   void main() {
-    vec2 local = uModelUV ? clamp(uv, 0.0, 1.0) : (vec2(dot(position,uHorizontal), dot(position,uVertical)) - uOrigin) / uExtent;
+    vec2 local = uModelUV ? clamp((uv - uUVOrigin) / uUVExtent, 0.0, 1.0) : (vec2(dot(position,uHorizontal), dot(position,uVertical)) - uOrigin) / uExtent;
     vec2 delta = (vec2(local.x, 1.0-local.y) - 0.5) * uSize * uPanelSign;
     float c = cos(uAngle), s = sin(uAngle);
     vec2 point = uCenter + vec2(c*delta.x-s*delta.y, s*delta.x+c*delta.y);
@@ -38,26 +39,25 @@ const FRAG = `
 // SketchUp material UVs may repeat or use an offset outside one texture tile.
 // A Mapled rectangle represents a single crop; those UVs need planar projection.
 const cropUvCache = new WeakMap();
-function hasCropUV(geometry) {
+function getUVBounds(geometry) {
   const uv = geometry.getAttribute('uv');
-  if (!uv || !uv.count) return false;
+  if (!uv?.count) return null;
   const version = uv.isInterleavedBufferAttribute ? uv.data.version : uv.version;
   const cached = cropUvCache.get(uv);
-  if (cached && cached.version === version) return cached.valid;
+  if (cached && cached.version === version) return cached.bounds;
   let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
-  let valid = true;
   for (let i = 0; i < uv.count; i++) {
     const u = uv.getX(i), v = uv.getY(i);
-    if (!(u >= -0.0001 && u <= 1.0001 && v >= -0.0001 && v <= 1.0001)) {
-      valid = false;
-      break;
-    }
     minU = Math.min(minU, u); maxU = Math.max(maxU, u);
     minV = Math.min(minV, v); maxV = Math.max(maxV, v);
   }
-  valid = valid && maxU - minU > 0.0001 && maxV - minV > 0.0001;
-  cropUvCache.set(uv, { version, valid });
-  return valid;
+  const width = maxU - minU, height = maxV - minV;
+  const bounds = Number.isFinite(width) && Number.isFinite(height) &&
+    width > 0.0001 && height > 0.0001
+    ? { minU, minV, width, height, fitsCrop: minU >= -0.0001 && minV >= -0.0001 && maxU <= 1.0001 && maxV <= 1.0001 }
+    : null;
+  cropUvCache.set(uv, { version, bounds });
+  return bounds;
 }
 
 export class MapledOverlay3D {
@@ -109,7 +109,7 @@ export class MapledOverlay3D {
       let entry = this._entries.get(key);
       if (!entry) this._entries.set(key, entry = {});
       this._updateSourceTexture(entry, map.image);
-      this._placePanel(src, led.map2d, map, w, h, entry.srcTex);
+      this._placePanel(src, led.map2d, map, w, h, entry.srcTex, led.name);
       groups.add(key);
       active.add(src);
       src.visible = false;
@@ -146,13 +146,14 @@ export class MapledOverlay3D {
     else this.viewer?.requestRender?.();
   }
 
-  _placePanel(src, rect, map, w, h, texture) {
+  _placePanel(src, rect, map, w, h, texture, name) {
     let panel = this._panels.get(src);
     if (!panel) {
       const material = new THREE.ShaderMaterial({
         uniforms: {
           uHorizontal: { value: new THREE.Vector3() }, uVertical: { value: new THREE.Vector3() },
           uOrigin: { value: new THREE.Vector2() }, uExtent: { value: new THREE.Vector2() },
+          uUVOrigin: { value: new THREE.Vector2() }, uUVExtent: { value: new THREE.Vector2(1, 1) },
           uPanelSign: { value: new THREE.Vector2(1, 1) },
           uSize: { value: new THREE.Vector2() }, uCenter: { value: new THREE.Vector2() },
           uMapSize: { value: new THREE.Vector2() }, uFlip: { value: new THREE.Vector2() },
@@ -187,7 +188,18 @@ export class MapledOverlay3D {
     u.uVertical.value.set(0,0,0)[vertical.key] = sign;
     u.uOrigin.value.set(box.min[horizontal.key], sign > 0 ? box.min[vertical.key] : -box.max[vertical.key]);
     u.uExtent.value.set(Math.max(horizontal.extent, 1e-9), Math.max(vertical.extent, 1e-9));
-    u.uModelUV.value = !!map.useModelUVW && hasCropUV(geo);
+    const bounds = map.useModelUVW ? getUVBounds(geo) : null;
+    // The tilted cube faces need their authored UV axes. Fit their UV island
+    // to the Mapled crop instead of projecting along the model's local axes.
+    const fitBoxUV = /(?:^|[^a-z0-9])box[tlr](?:$|[^a-z0-9])/i.test(name || '');
+    u.uModelUV.value = !!bounds && (fitBoxUV || bounds.fitsCrop);
+    if (bounds && fitBoxUV) {
+      u.uUVOrigin.value.set(bounds.minU, bounds.minV);
+      u.uUVExtent.value.set(bounds.width, bounds.height);
+    } else {
+      u.uUVOrigin.value.set(0, 0);
+      u.uUVExtent.value.set(1, 1);
+    }
     u.uCenter.value.set(rect.x + rect.w/2 - map.x, rect.y + rect.h/2 - map.y);
     u.uSize.value.set(rect.w, rect.h);
     u.uPanelSign.value.set(rect.flipH ? -1 : 1, rect.flipV ? -1 : 1);
