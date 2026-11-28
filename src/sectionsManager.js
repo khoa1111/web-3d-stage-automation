@@ -781,25 +781,21 @@ export class SectionsManager {
   async _applyWithModel(snap, fileName) {
     this.undo.pushSnapshot('before-load');
 
-    const meshUuids = new Set((snap.leds || []).map(l => l.meshUuid).filter(Boolean));
-    const meshNames = new Set((snap.leds || []).map(l => l.meshName || l.name).filter(Boolean));
-
     // Step 1: model. Three sources, in priority order:
     //   a) embedded `assets.model`
     //   b) currently-loaded model whose meshes cover the saved LEDs
     //   c) prompt the user with a file picker
-    const modelOk = this._currentModelCovers(meshUuids, meshNames);
+    const modelOk = !snap.assets?.model && this._currentModelCovers(snap.leds);
 
-    if (snap.assets?.model && !modelOk) {
+    if (snap.assets?.model) {
       try {
         await this._loadEmbeddedModel(snap.assets.model);
       } catch (e) {
-        // Don't abort the whole restore (which would leave an empty viewport
-        // with no explanation) — surface the failure and let the user retry.
         console.error('[restore] model load failed:', e);
         toast(t('toast.openFailed', { err: e.message || 'model asset unavailable' }), 'error', 8000);
+        return;
       }
-    } else if (!modelOk && (meshUuids.size > 0 || meshNames.size > 0)) {
+    } else if (!modelOk && snap.leds.length) {
       const picked = await this._promptForModelFile();
       if (picked) await this._hooks.loadModelFromFile?.(picked);
       // Even if the user skips, apply LED data — they become orphans.
@@ -817,26 +813,8 @@ export class SectionsManager {
     toast(t('toast.openedProject', { name: snap.name || fileName }), 'success', 5000);
   }
 
-  _currentModelCovers(meshUuids, meshNames) {
-    if (!meshUuids.size && !meshNames.size) return true;
-    const root = this.ledManager._modelRoot;
-    if (!root) return false;
-    const haveUuids = new Set();
-    const haveNames = new Set();
-    root.traverse((o) => {
-      if (o.isMesh) {
-        haveUuids.add(o.uuid);
-        if (o.name) haveNames.add(o.name);
-      }
-    });
-    // Three.js regenerates mesh UUIDs on every parse, so a fresh import of the
-    // same model file will have all-new UUIDs. ledManager.restore() falls back
-    // to mesh name lookup in that case — match the same logic here so we don't
-    // unnecessarily prompt the user when their currently-loaded model already
-    // works.
-    for (const u of meshUuids) if (haveUuids.has(u)) return true;
-    for (const n of meshNames) if (haveNames.has(n)) return true;
-    return false;
+  _currentModelCovers(leds) {
+    return this.ledManager.resolveSavedMeshes(leds).size === leds.length;
   }
 
   async _loadEmbeddedModel(modelAsset) {
@@ -1044,18 +1022,18 @@ export class SectionsManager {
         // re-select the original model file. Loading it first lets the restored
         // LEDs re-link to the freshly imported meshes by name. Skip the prompt
         // if a matching model is already loaded.
-        const meshUuids = new Set((snap.leds || []).map((l) => l.meshUuid).filter(Boolean));
-        const meshNames = new Set((snap.leds || []).map((l) => l.name).filter(Boolean));
-        if (!this._currentModelCovers(meshUuids, meshNames)) {
+        if (!this._currentModelCovers(snap.leds)) {
           const picked = await this._promptForModelFile();
           if (picked) {
-            try { await this._hooks.loadModelFromFile?.(picked); }
-            catch (e) { toast(t('toast.openFailed', { err: e.message }), 'error'); }
+            try { await this._hooks.loadModelFromFile(picked); }
+            catch (e) { toast(t('toast.openFailed', { err: e.message }), 'error'); return; }
           }
         }
         this._apply(snap);
         await this._restoreScenes(snap);
-        toast('Session restored. Reload the mapled image/video if needed.', 'success', 5000);
+        const missing = this.ledManager.list().filter(led => !led._mesh).length;
+        if (missing) toast(`Could not reconnect ${missing} LED(s). Reopen with the original model.`, 'warn', 7000);
+        else toast('Session restored. Reload the mapled image/video if needed.', 'success', 5000);
       });
       dlg.querySelector('#restore-no').addEventListener('click', () => dlg.close());
     } catch {}

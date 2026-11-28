@@ -32,7 +32,7 @@ ledManager.on('structure', () => {
 const undo = new UndoStack(ledManager, editor, { max: 5 });
 const sections = new SectionsManager(ledManager, viewer, editor, undo, {
   getModelFile: () => _currentModelFile,
-  loadModelFromFile: (file) => handle3DFile(file),
+  loadModelFromFile: (file) => handle3DFile(file, true),
   loadMapledFromFile: (file) => loadMapledFile(file),
   loadMapledFromUrl: (groupName, url, kind) => loadMapledFromUrl(groupName, url, kind),
   getScenes: () => scenes, // SceneManager (declared below); read at save/load time
@@ -96,7 +96,7 @@ $('#mode-3d').addEventListener('click', () => setMode('3d'));
 $('#mode-2d').addEventListener('click', () => setMode('2d'));
 
 // ============ 3D file handling ============
-async function handle3DFile(file) {
+async function handle3DFile(file, propagateError = false) {
   if (!file) return;
   showLoading(`${t('toast.loaded')} ${file.name}…`);
   try {
@@ -108,6 +108,7 @@ async function handle3DFile(file) {
     console.error(err);
     toast(err.message || 'Failed to load 3D file', 'error', 6000);
     setStatus(`Error: ${err.message}`);
+    if (propagateError) throw err;
   } finally {
     hideLoading();
   }

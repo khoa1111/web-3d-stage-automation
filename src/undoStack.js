@@ -86,7 +86,8 @@ export function _serializeLed(led) {
   return {
     id: led.id,
     meshUuid: led.meshUuid,
-    meshName: led._mesh?.name,
+    meshName: led._mesh?.name ?? led.meshName,
+    meshPath: led.meshPath,
     name: led.name,
     color: led.color,
     realW: led.realW,
