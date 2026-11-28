@@ -243,7 +243,18 @@ code {
 .viewer-mode #cam-fov { flex: none; width: 120px; }
 .viewer-media { display: none; }
 .viewer-mode .viewer-media { display: inline-flex; align-items: center; gap: 6px; }
-.viewer-media select { max-width: 120px; color: var(--text); background: var(--bg-input); }
+.scene-hud .viewer-media select {
+  appearance: none;
+  max-width: 160px;
+  padding-right: 25px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath fill='none' stroke='%239ca9bd' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round' d='m1 1 4 4 4-4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  border-color: var(--border);
+  text-overflow: ellipsis;
+}
+.scene-hud .viewer-media select:hover { background-color: var(--sel-soft); border-color: var(--border-md); }
+.viewer-media select option { background-color: var(--bg-chrome); color: var(--text); }
 .viewer-media button { white-space: nowrap; }
 .viewer-badge {
   margin-left: 10px; padding: 2px 8px; border-radius: 999px;
@@ -847,7 +858,7 @@ code {
 .scene-hud .scene-current {
   display: inline-flex; align-items: center; justify-content: center; gap: 5px;
   height: 26px;
-  background: transparent;
+  background-color: transparent;
   border: 1px solid transparent;
   color: var(--text);
   border-radius: 6px;
@@ -857,7 +868,7 @@ code {
 .scene-hud .scene-btn { width: 26px; }
 .scene-hud .scene-current { padding: 0 9px; font-size: 12px; font-weight: 600; }
 .scene-hud .scene-btn:hover,
-.scene-hud .scene-current:hover { background: var(--sel-soft); border-color: var(--border-md); }
+.scene-hud .scene-current:hover { background-color: var(--sel-soft); border-color: var(--border-md); }
 .scene-hud .scene-btn:disabled { opacity: 0.35; cursor: default; }
 .scene-current-wrap { position: relative; }
 .scene-menu {

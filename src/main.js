@@ -638,13 +638,14 @@ const scenes = new SceneManager(editor, {
 const viewerMedia = document.createElement('div');
 viewerMedia.className = 'viewer-media';
 const viewerMediaGroup = document.createElement('select');
+viewerMediaGroup.className = 'scene-current';
 const viewerMediaButton = document.createElement('button');
 viewerMediaButton.type = 'button';
 viewerMediaButton.className = 'scene-current';
 viewerMediaGroup.setAttribute('data-i18n-title', 'viewer.mediaGroup');
 viewerMediaButton.setAttribute('data-i18n', 'toolbar.import');
 viewerMedia.append(viewerMediaGroup, viewerMediaButton);
-$('#view-3d .scene-hud').appendChild(viewerMedia);
+$('#view-3d .scene-hud .scene-sep').before(viewerMedia);
 viewerMediaButton.addEventListener('click', () => importMapledForGroup(viewerMediaGroup.value));
 
 function formatTime(sec) {
