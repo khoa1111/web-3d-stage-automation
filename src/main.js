@@ -73,7 +73,7 @@ $('#btn-lang').addEventListener('click', () => {
 function setMode(mode) {
   const v3 = $('#view-3d'), v2 = $('#view-2d');
   const b3 = $('#mode-3d'), b2 = $('#mode-2d');
-  const isThree = mode === '3d';
+  const isThree = _viewerMode || mode === '3d';
   v3.classList.toggle('view-active', isThree);
   v2.classList.toggle('view-active', !isThree);
   b3.classList.toggle('active', isThree);
@@ -142,7 +142,8 @@ let _mapledObjectUrls = []; // we keep a few for per-group videos
 $('#file-mapled').addEventListener('change', async (e) => {
   const file = e.target.files[0];
   if (!file) return;
-  await loadMapledFile(file);
+  try { await loadMapledFile(file); }
+  catch (err) { toast(err.message, 'error'); }
 });
 
 // Open a file picker scoped to a specific LED group: switch to that group so
@@ -157,6 +158,22 @@ function importMapledForGroup(groupName) {
 }
 
 async function loadMapledFile(file) {
+  const destination = _viewerMode ? { scene: scenes.currentScene, group: editor.activeGroup } : null;
+  const destinationIsCurrent = () => !destination ||
+    (destination.scene === scenes.currentScene && destination.group === editor.activeGroup);
+  const warnDestinationChanged = () => toast(t('viewer.mediaDestinationChanged'), 'warn');
+  const applyMedia = (media) => {
+    const previous = destination ? editor.getGroupsMap().get(destination.group) : null;
+    const previousWidth = previous?.image?.videoWidth || previous?.image?.naturalWidth;
+    const placement = previousWidth ? { x: previous.x, y: previous.y, scale: previous.scale } : null;
+    editor.setMapledImage(media, file);
+    if (placement) {
+      const width = media.videoWidth || media.naturalWidth;
+      Object.assign(editor.getGroupsMap().get(destination.group), placement, {
+        scale: placement.scale * previousWidth / width,
+      });
+    } else editor.autoFitMapled();
+  };
   if (file.type.startsWith('video/') || /\.(mp4|webm|mov|m4v|ogv)$/i.test(file.name)) {
     const url = URL.createObjectURL(file);
     _mapledObjectUrls.push(url);
@@ -170,8 +187,12 @@ async function loadMapledFile(file) {
       video.addEventListener('loadeddata', res, { once: true });
       video.addEventListener('error', () => rej(new Error('Could not read video')), { once: true });
     });
-    editor.setMapledImage(video, file);
-    editor.autoFitMapled();
+    if (!destinationIsCurrent()) {
+      URL.revokeObjectURL(url);
+      warnDestinationChanged();
+      return;
+    }
+    applyMedia(video);
     videoSync.refresh();
     videoSync.play();
     if (!_viewerMode) setMode('2d');
@@ -185,8 +206,8 @@ async function loadMapledFile(file) {
         img.onerror = () => rej(new Error('Could not read image'));
         img.src = url;
       });
-      editor.setMapledImage(img, file);
-      editor.autoFitMapled();
+      if (!destinationIsCurrent()) { warnDestinationChanged(); return; }
+      applyMedia(img);
       videoSync.refresh();
       if (!_viewerMode) setMode('2d');
       toast(t('toast.imageLoaded', { w: img.naturalWidth, h: img.naturalHeight }), 'success');
@@ -614,6 +635,18 @@ const scenes = new SceneManager(editor, {
   },
 });
 
+const viewerMedia = document.createElement('div');
+viewerMedia.className = 'viewer-media';
+const viewerMediaGroup = document.createElement('select');
+const viewerMediaButton = document.createElement('button');
+viewerMediaButton.type = 'button';
+viewerMediaButton.className = 'scene-current';
+viewerMediaGroup.setAttribute('data-i18n-title', 'viewer.mediaGroup');
+viewerMediaButton.setAttribute('data-i18n', 'toolbar.import');
+viewerMedia.append(viewerMediaGroup, viewerMediaButton);
+$('#view-3d .scene-hud').appendChild(viewerMedia);
+viewerMediaButton.addEventListener('click', () => importMapledForGroup(viewerMediaGroup.value));
+
 function formatTime(sec) {
   if (!isFinite(sec)) return '00:00';
   const m = Math.floor(sec / 60);
@@ -992,6 +1025,14 @@ function rebuildGroupDropdown(activate) {
 
   groupSelect.value = cur ?? '';
   if (groupSelect.selectedIndex < 0) groupSelect.value = GROUP_ALL;
+  if (_viewerMode) {
+    const selected = viewerMediaGroup.value;
+    viewerMediaGroup.replaceChildren(...groups.map(group =>
+      new Option(group || t('toolbar.activeGroup.ungrouped'), group)
+    ));
+    if (groups.includes(selected)) viewerMediaGroup.value = selected;
+    viewerMediaGroup.disabled = viewerMediaButton.disabled = groups.length === 0;
+  }
   if (typeof updateImport2dBtn === 'function') updateImport2dBtn();
 }
 groupSelect.addEventListener('change', () => {
@@ -1089,6 +1130,7 @@ $('#btn-share-project').addEventListener('click', () => sections.openShareDialog
     if (ev !== 'drop') return;
     const f = e.dataTransfer?.files?.[0];
     if (!f) return;
+    if (_viewerMode) return;
     if (/\.(png|jpe?g|webp|gif|bmp|mp4|webm|mov|m4v|ogv)$/i.test(f.name) || f.type.startsWith('image/') || f.type.startsWith('video/')) {
       loadMapledFile(f);
     } else {
@@ -1103,6 +1145,7 @@ window.addEventListener('keydown', (e) => {
   if (['input', 'textarea', 'select'].includes(tag)) return;
 
   const mod = e.ctrlKey || e.metaKey;
+  if (_viewerMode && (mod || ['Delete', 'Backspace'].includes(e.key))) return;
   if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) {
     e.preventDefault();
     undo.undo();
@@ -1171,6 +1214,9 @@ rebuildGroupDropdown();
 // chrome hidden and 3D picking disabled. The owner can bypass with ?edit=1.
 function enterViewerMode() {
   _viewerMode = true;
+  viewerMediaGroup.setAttribute('aria-label', t('viewer.mediaGroup'));
+  viewerMediaButton.textContent = t('toolbar.import');
+  rebuildGroupDropdown();
   document.body.classList.add('viewer-mode');
   viewer.pickEnabled = false;
   setMode('3d');
@@ -1189,7 +1235,6 @@ function enterViewerMode() {
 
 // Start auto-save. If the URL points at a published project (/<slug>), load it;
 // otherwise offer to restore the previous local session.
-sections.startAutoSave();
 const _slug = location.pathname.replace(/^\/+|\/+$/g, '');
 if (_slug && /^[a-z0-9][a-z0-9-]{0,62}$/.test(_slug)) {
   const _editMode = new URLSearchParams(location.search).has('edit');
@@ -1197,9 +1242,11 @@ if (_slug && /^[a-z0-9][a-z0-9-]{0,62}$/.test(_slug)) {
   // "change access only" mode (no re-upload, no reload).
   sections.setSharedContext({ slug: _slug, edit: _editMode });
   if (!_editMode) enterViewerMode();
+  else sections.startAutoSave();
   showLoading(t('toast.loaded'));
   sections.loadFromServer(_slug).finally(() => hideLoading());
 } else {
+  sections.startAutoSave();
   sections.maybeOfferRestore();
 }
 

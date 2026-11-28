@@ -241,8 +241,10 @@ code {
 .viewer-mode .view-toolbar-right > :not(.tool-fov) { display: none !important; }
 /* No buttons to size against in viewer mode — give the slider a fixed width. */
 .viewer-mode #cam-fov { flex: none; width: 120px; }
-/* Scenes can be switched but not created in view-only mode. */
-.viewer-mode .scene-add { display: none !important; }
+.viewer-media { display: none; }
+.viewer-mode .viewer-media { display: inline-flex; align-items: center; gap: 6px; }
+.viewer-media select { max-width: 120px; color: var(--text); background: var(--bg-input); }
+.viewer-media button { white-space: nowrap; }
 .viewer-badge {
   margin-left: 10px; padding: 2px 8px; border-radius: 999px;
   font-size: 10px; font-weight: 700; letter-spacing: 0.5px;
