@@ -11,6 +11,7 @@ export class UI {
 
     /** @type {Array<{node, name:string, depth:number, isGroup:boolean}>} */
     this._objectIndex = [];
+    this._meshRows = new Map();
     this._search = '';
     /** Last LED clicked in the LED list — anchor for Shift+click range selection. */
     this._lastClickedLedId = null;
@@ -34,7 +35,14 @@ export class UI {
     });
 
     // Reflect the 3D-view highlight set in the object tree (and scroll to it).
-    viewer3d.addEventListener?.('highlight-changed', () => { this._scrollPending = true; this.renderObjectTree(); });
+    viewer3d.addEventListener?.('highlight-changed', () => {
+      for (const [mesh, row] of this._meshRows) {
+        row.classList.toggle('is-highlight', this.viewer.isHighlighted(mesh));
+      }
+      const list = $('#object-tree');
+      const target = list.querySelector('.tree-item.selected') || list.querySelector('.tree-item.is-highlight');
+      target?.scrollIntoView({ block: 'nearest' });
+    });
 
     // Keep the per-group mapled buttons (loaded state + scene badge) current.
     // mapled-changed also fires on every drag/scale tween; the LED list only
@@ -62,9 +70,14 @@ export class UI {
   }
 
   setModel(root) {
+    this._treeRoot = root;
     this._objectIndex = [];
     if (root) {
       const addNode = (node, depth) => {
+        if (node.userData.partsExposed) {
+          node.children.forEach(c => addNode(c, depth));
+          return;
+        }
         if (node === root) {
           node.children.forEach((c) => addNode(c, 0));
           return;
@@ -88,6 +101,7 @@ export class UI {
     const list = $('#object-tree');
     const empty = $('#empty-tree');
     const count = $('#obj-count');
+    this._meshRows.clear();
     list.innerHTML = '';
 
     const filtered = this._objectIndex.filter((o) =>
@@ -96,13 +110,32 @@ export class UI {
     count.textContent = filtered.length;
     empty.classList.toggle('hidden', this._objectIndex.length > 0);
 
+    // Accumulate subtree counts once, including children hidden by search or grouping.
+    const groupStats = new Map();
+    const summarize = node => {
+      const led = node.isMesh && this.ledManager.findByMesh(node.uuid);
+      let total = node.isMesh ? 1 : 0, marked = led ? 1 : 0;
+      let selected = !!led && this.ledManager.isSelected(led.id);
+      for (const child of node.children) {
+        const stats = summarize(child);
+        total += stats.total;
+        marked += stats.marked;
+        selected ||= stats.selected;
+      }
+      const stats = { total, marked, selected };
+      if (!node.isMesh) groupStats.set(node, stats);
+      return stats;
+    };
+    if (this._treeRoot) summarize(this._treeRoot);
+
     filtered.forEach((item) => {
       const { node, name, depth, isGroup } = item;
 
       let ledStatus = 'none';
       if (isGroup) {
-        if (this.ledManager.hasGroup(node)) ledStatus = 'full';
-        else if (this.ledManager.partialGroup(node)) ledStatus = 'partial';
+        const { total, marked } = groupStats.get(node);
+        if (marked && marked === total) ledStatus = 'full';
+        else if (marked) ledStatus = 'partial';
       } else {
         if (this.ledManager.has(node.uuid)) ledStatus = 'full';
       }
@@ -110,7 +143,7 @@ export class UI {
       const highlighted = !isGroup && this.viewer?.isHighlighted?.(node);
       // Row is "selected" if it maps to a selected LED (group → any child selected).
       let selectedRow = false;
-      if (isGroup) selectedRow = _collectGroupLeds(node, this.ledManager).some((l) => this.ledManager.isSelected(l.id));
+      if (isGroup) selectedRow = groupStats.get(node).selected;
       else { const l = this.ledManager.findByMesh(node.uuid); selectedRow = !!l && this.ledManager.isSelected(l.id); }
 
       const li = document.createElement('li');
@@ -121,6 +154,7 @@ export class UI {
         + (selectedRow ? ' selected' : '')
         + (highlighted ? ' is-highlight' : '')
         + (node.visible === false ? ' is-objhidden' : '');
+      if (!isGroup) this._meshRows.set(node, li);
       li.style.paddingLeft = `${8 + depth * 16}px`;
 
       const iconHtml = ledStatus === 'full'
@@ -137,6 +171,7 @@ export class UI {
         ${iconHtml}
         <span class="obj-name" title="${escHtml(name)}">${escHtml(name)}</span>
         <button class="obj-vis ${visible ? '' : 'is-hidden'}" title="${escAttr(t(visible ? 'obj.hide.title' : 'obj.show.title'))}">${_eyeIcon(visible)}</button>
+        <button class="break-object obj-vis" type="button" aria-label="${escAttr(t('obj.break'))}" title="${escAttr(t('obj.break'))}" ${!isGroup && ledStatus === 'full' ? 'disabled' : ''}><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 14V9L3 4m0 4V4h4M8 9l5-5m-4 0h4v4"/></svg></button>
         <button class="toggle-led" title="${ledStatus === 'full' ? t('led.remove.title') : 'Mark as LED'}">${toggleLabel}</button>
       `;
 
@@ -167,7 +202,15 @@ export class UI {
         }
       });
 
-      li.querySelector('.obj-vis').addEventListener('click', (e) => {
+      li.querySelector('.break-object').addEventListener('click', e => {
+        e.stopPropagation();
+        this.viewer.clearHighlight();
+        if (!this.ledManager.breakIntoParts(node, () => window.__app?.undo?.pushSnapshot('break-object'))) {
+          window.__toast?.(t('obj.noParts'), 'info');
+        }
+      });
+
+      li.querySelector('.obj-vis:not(.break-object)').addEventListener('click', (e) => {
         e.stopPropagation();
         this._toggleNodeVisible(node);
       });
@@ -533,7 +576,16 @@ export class UI {
       if (!isNaN(v)) this.ledManager.updateMap2d(led.id, { [key]: map(v) });
     });
 
-    $('#p-name').addEventListener('input', (e) => this.ledManager.rename(led.id, e.target.value));
+    const nameInput = $('#p-name');
+    // Commit on blur (or Enter) so typing does not rebuild the scene and UI.
+    nameInput.addEventListener('change', () => {
+      if (nameInput.value !== led.name) this.ledManager.rename(led.id, nameInput.value);
+    });
+    nameInput.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      nameInput.blur();
+    });
     $('#p-color').addEventListener('input', (e) => this.ledManager.update(led.id, { color: e.target.value }));
     $('#p-group').addEventListener('change', (e) => {
       window.__app?.undo?.pushSnapshot('group-change');

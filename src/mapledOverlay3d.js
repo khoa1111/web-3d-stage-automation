@@ -1,67 +1,64 @@
-// 3D mapled overlay — GPU-shaded masking.
-//
-// Per LED group, build ONE textured plane in 3D containing the FULL mapled
-// image (or video). A custom ShaderMaterial multiplies the source alpha by a
-// pre-baked mask texture so only pixels inside the LED rectangles from 2D
-// mapping show up; everything between panels is fully transparent.
-//
-// The big win over the previous CPU path:
-//   * Source: THREE.VideoTexture (hardware decode + GPU upload) for video,
-//     THREE.CanvasTexture/Texture for image. No per-frame CPU drawImage.
-//   * Mask: a single low-res canvas texture, redrawn only when the LED
-//     layout / mapled position changes. Sampled by the fragment shader on
-//     every fragment — practically free.
-//   * No per-group rAF: VideoTexture handles "needsUpdate" automatically when
-//     the renderer touches it.
-//
-// Subscriptions:
-//   - editor 'mapled-changed'        → mask redraw + placement refresh
-//   - editor 'group-changed'         → mask redraw + placement refresh
-//   - editor 'overlay-3d-toggled'    → enable / disable globally
-//   - editor 'group-overlay-toggled' → per-group visibility
-//   - ledManager 'change'            → mask redraw + placement refresh
-
+// Project each LED's 2D map rectangle onto its original model geometry.
 import * as THREE from 'three';
 
-// Resolution of the mask canvas. Lower = smaller texture upload, less RAM,
-// negligible visible difference because the mask is binary (1 = visible,
-// 0 = transparent) and the rects are large relative to the canvas. We don't
-// follow the source image resolution — that just wastes memory. 512² halves
-// the per-group upload/RAM vs 1024² with no visible difference on these rects.
-const MASK_W = 512;
-const MASK_H = 512;
-
-const VERT = /* glsl */ `
+const VERT = `
+  uniform vec3 uHorizontal, uVertical;
+  uniform vec2 uOrigin, uExtent, uCenter, uSize, uMapSize;
+  uniform vec2 uPanelSign;
+  uniform float uAngle;
+  uniform bool uModelUV;
+  uniform vec2 uUVOrigin, uUVExtent;
   varying vec2 vUv;
   void main() {
-    vUv = uv;
+    vec2 local = uModelUV ? clamp((uv - uUVOrigin) / uUVExtent, 0.0, 1.0) : (vec2(dot(position,uHorizontal), dot(position,uVertical)) - uOrigin) / uExtent;
+    vec2 delta = (vec2(local.x, 1.0-local.y) - 0.5) * uSize * uPanelSign;
+    float c = cos(uAngle), s = sin(uAngle);
+    vec2 point = uCenter + vec2(c*delta.x-s*delta.y, s*delta.x+c*delta.y);
+    vUv = point / uMapSize;
     gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
   }
 `;
 
-const FRAG = /* glsl */ `
-  precision mediump float;
+const FRAG = `
   uniform sampler2D uSrc;
-  uniform sampler2D uMask;
-  uniform vec2 uFlip;          // 0 = normal, 1 = flipped (per axis)
-  uniform float uRot;          // mapled rotation (radians)
+  uniform vec2 uFlip, uMapSize;
+  uniform float uRot;
   varying vec2 vUv;
   void main() {
-    // The mask is baked in fixed image-space (LED positions), so it is sampled
-    // at the raw UV. The image transforms beneath the LEDs, so the SOURCE is
-    // sampled at the inverse transform T^-1 = flip ∘ rotate(-uRot) about centre.
-    float a = texture2D(uMask, vUv).a;
-    if (a < 0.01) discard;
-    vec2 p = vUv - 0.5;
-    float c = cos(-uRot), s = sin(-uRot);
-    p = vec2(c * p.x - s * p.y, s * p.x + c * p.y);
-    p += 0.5;
-    p.x = mix(p.x, 1.0 - p.x, uFlip.x);
-    p.y = mix(p.y, 1.0 - p.y, uFlip.y);
-    vec4 col = texture2D(uSrc, p);
-    gl_FragColor = vec4(col.rgb, col.a * a);
+    vec2 d = (vUv - 0.5) * uMapSize;
+    float c = cos(uRot), s = sin(uRot);
+    vec2 p = vec2(c*d.x+s*d.y, -s*d.x+c*d.y) / uMapSize + 0.5;
+    p = mix(p, 1.0-p, uFlip);
+    if (any(lessThan(p,vec2(0.0))) || any(greaterThan(p,vec2(1.0)))) discard;
+    vec4 color = texture2D(uSrc, vec2(p.x,1.0-p.y));
+    if (color.a < 0.01) discard;
+    gl_FragColor = color;
   }
 `;
+
+// SketchUp material UVs may repeat or use an offset outside one texture tile.
+// A Mapled rectangle represents a single crop; those UVs need planar projection.
+const cropUvCache = new WeakMap();
+function getUVBounds(geometry) {
+  const uv = geometry.getAttribute('uv');
+  if (!uv?.count) return null;
+  const version = uv.isInterleavedBufferAttribute ? uv.data.version : uv.version;
+  const cached = cropUvCache.get(uv);
+  if (cached && cached.version === version) return cached.bounds;
+  let minU = Infinity, maxU = -Infinity, minV = Infinity, maxV = -Infinity;
+  for (let i = 0; i < uv.count; i++) {
+    const u = uv.getX(i), v = uv.getY(i);
+    minU = Math.min(minU, u); maxU = Math.max(maxU, u);
+    minV = Math.min(minV, v); maxV = Math.max(maxV, v);
+  }
+  const width = maxU - minU, height = maxV - minV;
+  const bounds = Number.isFinite(width) && Number.isFinite(height) &&
+    width > 0.0001 && height > 0.0001
+    ? { minU, minV, width, height, fitsCrop: minU >= -0.0001 && minV >= -0.0001 && maxU <= 1.0001 && maxV <= 1.0001 }
+    : null;
+  cropUvCache.set(uv, { version, bounds });
+  return bounds;
+}
 
 export class MapledOverlay3D {
   constructor(scene, ledManager, editor, viewer = null) {
@@ -74,7 +71,7 @@ export class MapledOverlay3D {
     this.group.name = 'MapledOverlay3D';
     this.scene.add(this.group);
 
-    /** @type {Map<string, {mesh:THREE.Mesh, material:THREE.ShaderMaterial, srcTex:THREE.Texture|null, maskCanvas:HTMLCanvasElement, maskCtx:CanvasRenderingContext2D, maskTex:THREE.CanvasTexture, srcKey:any}>} */
+    this._panels = new Map();
     this._entries = new Map();
     this._hiddenMeshes = new Set();
     // Last frame's hidden-mesh set, to detect when shadow casters changed.
@@ -100,67 +97,35 @@ export class MapledOverlay3D {
   refresh() {
     this._restoreLedVisibility();
 
-    if (!this._enabled) {
-      for (const e of this._entries.values()) e.mesh.visible = false;
-      this._afterVisibilityUpdate();
-      return;
-    }
-
-    const buckets = new Map();
+    const active = new Set();
+    const groups = new Set();
     for (const led of this.ledManager.list()) {
-      if (!led._mesh) continue;
-      const g = led.group || '';
-      if (!buckets.has(g)) buckets.set(g, []);
-      buckets.get(g).push(led);
+      const src = led._mesh;
+      const key = led.group || '';
+      const map = this.editor._groups?.get(key);
+      if (!this._enabled || !src?.visible || !map?.image || map.overlayHidden) continue;
+      const { w, h } = this._mapledSize(map.image);
+      if (!(w * map.scale > 0 && h * map.scale > 0 && led.map2d.w > 0 && led.map2d.h > 0)) continue;
+      let entry = this._entries.get(key);
+      if (!entry) this._entries.set(key, entry = {});
+      this._updateSourceTexture(entry, map.image);
+      this._placePanel(src, led.map2d, map, w, h, entry.srcTex, led.name);
+      groups.add(key);
+      active.add(src);
+      src.visible = false;
+      this._hiddenMeshes.add(src);
     }
-
-    const activeGroups = new Set();
-
-    for (const [groupName, leds] of buckets) {
-      const cur = this.editor._groups?.get(groupName);
-      if (!cur || !cur.image || cur.overlayHidden) continue;
-
-      const sz = this._mapledSize(cur.image);
-      if (!sz.w || !sz.h) continue;
-
-      const placement = this._computeGroupPlacement(leds, cur, sz);
-      if (!placement) continue;
-
-      const entry = this._ensureEntry(groupName);
-      this._updateSourceTexture(entry, cur.image);
-      this._redrawMask(entry, cur, sz, leds);
-      this._applyFlip(entry, cur);
-
-      const m = entry.mesh;
-      m.visible = true;
-      // A single LED that isn't split into modules may be a curved / freeform
-      // object — wrap the image onto its actual surface instead of a flat plane.
-      if (leds.length === 1 && leds[0]._mesh) {
-        this._applyConformingGeometry(entry, leds[0]._mesh, placement, cur);
-        m.position.set(0, 0, 0);
-        m.quaternion.identity();
-        m.scale.set(1, 1, 1);
-      } else {
-        this._applyPlaneGeometry(entry);
-        m.scale.set(placement.width, placement.height, 1);
-        m.position.copy(placement.position);
-        m.quaternion.copy(placement.quaternion);
-      }
-
-      // Hide LED meshes covered by this overlay.
-      for (const led of leds) {
-        if (led._mesh && led._mesh.visible) {
-          led._mesh.visible = false;
-          this._hiddenMeshes.add(led._mesh);
-        }
-      }
-      activeGroups.add(groupName);
+    for (const [src, panel] of this._panels) {
+      if (active.has(src)) continue;
+      this.group.remove(panel);
+      panel.material.dispose();
+      this._panels.delete(src);
     }
-
-    for (const [name, entry] of this._entries) {
-      if (!activeGroups.has(name)) entry.mesh.visible = false;
+    for (const [key, entry] of this._entries) {
+      if (groups.has(key)) continue;
+      this._updateSourceTexture(entry, null);
+      this._entries.delete(key);
     }
-
     this._afterVisibilityUpdate();
   }
 
@@ -181,143 +146,68 @@ export class MapledOverlay3D {
     else this.viewer?.requestRender?.();
   }
 
-  // ---------- Per-group resources ----------
-
-  _ensureEntry(groupName) {
-    let entry = this._entries.get(groupName);
-    if (entry) return entry;
-
-    const maskCanvas = document.createElement('canvas');
-    maskCanvas.width = MASK_W;
-    maskCanvas.height = MASK_H;
-    const maskCtx = maskCanvas.getContext('2d');
-
-    const maskTex = new THREE.CanvasTexture(maskCanvas);
-    maskTex.minFilter = THREE.LinearFilter;
-    maskTex.magFilter = THREE.LinearFilter;
-    maskTex.generateMipmaps = false;
-    maskTex.colorSpace = THREE.NoColorSpace;
-
-    const material = new THREE.ShaderMaterial({
-      uniforms: {
-        uSrc:  { value: null },
-        uMask: { value: maskTex },
-        uFlip: { value: new THREE.Vector2(0, 0) },
-        uRot:  { value: 0 },
-      },
-      vertexShader: VERT,
-      fragmentShader: FRAG,
-      transparent: true,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      toneMapped: false,
-    });
-
-    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), material);
-    mesh.name = `MapledOverlay_${groupName || 'ungrouped'}`;
-    mesh.renderOrder = 1000;
-    this.group.add(mesh);
-
-    entry = { mesh, material, srcTex: null, maskCanvas, maskCtx, maskTex, srcKey: null, geomKind: 'plane' };
-    this._entries.set(groupName, entry);
-    return entry;
-  }
-
-  // Restore the shared flat plane geometry (multi-module groups). A flat plane
-  // has no self-occlusion, so it keeps depthWrite off and always draws on top.
-  _applyPlaneGeometry(entry) {
-    if (entry.material.depthWrite) {
-      entry.material.depthWrite = false;
-      entry.material.needsUpdate = true;
+  _placePanel(src, rect, map, w, h, texture, name) {
+    let panel = this._panels.get(src);
+    if (!panel) {
+      const material = new THREE.ShaderMaterial({
+        uniforms: {
+          uHorizontal: { value: new THREE.Vector3() }, uVertical: { value: new THREE.Vector3() },
+          uOrigin: { value: new THREE.Vector2() }, uExtent: { value: new THREE.Vector2() },
+          uUVOrigin: { value: new THREE.Vector2() }, uUVExtent: { value: new THREE.Vector2(1, 1) },
+          uPanelSign: { value: new THREE.Vector2(1, 1) },
+          uSize: { value: new THREE.Vector2() }, uCenter: { value: new THREE.Vector2() },
+          uMapSize: { value: new THREE.Vector2() }, uFlip: { value: new THREE.Vector2() },
+          uSrc: { value: null }, uAngle: { value: 0 }, uRot: { value: 0 }, uModelUV: { value: false },
+        },
+        vertexShader: VERT, fragmentShader: FRAG, side: THREE.DoubleSide,
+        transparent: true, depthWrite: true, polygonOffset: true,
+        polygonOffsetFactor: -1, polygonOffsetUnits: -1, toneMapped: false,
+      });
+      panel = new THREE.Mesh(src.geometry, material);
+      panel.matrixAutoUpdate = false;
+      panel.renderOrder = 1000;
+      this.group.add(panel);
+      this._panels.set(src, panel);
     }
-    if (entry.geomKind === 'plane') return;
-    entry.mesh.geometry?.dispose?.();
-    // The disposed geometry may be the cached conform geometry — drop the cache
-    // so a later switch back to conform rebuilds it instead of reusing a freed
-    // buffer.
-    entry._conformCache = null;
-    entry.mesh.geometry = new THREE.PlaneGeometry(1, 1);
-    entry.geomKind = 'plane';
-  }
-
-  // Wrap the image onto the LED mesh's real surface: clone the geometry into
-  // world space and bake planar UVs that match how the flat plane would have
-  // mapped the image (so orientation is identical, just conformed to shape).
-  //
-  // When the group opts into "use model UVW" (cur.useModelUVW) AND the imported
-  // mesh actually carries a UV channel, keep those original coordinates instead
-  // of the planar projection — the texture then follows the model's own unwrap.
-  _applyConformingGeometry(entry, srcMesh, placement, cur = null) {
-    // The world-space cloned geometry only depends on the source mesh (LEDs
-    // don't move in this app), so cache it and reuse across refreshes instead of
-    // re-cloning + re-uploading on every mapled drag/scale tween — the dominant
-    // cost for high-poly freeform LEDs. Only the planar UVs (which follow the
-    // mapled placement) are recomputed; model-UV mode is fully static.
-    let cache = entry._conformCache;
-    if (!cache || cache.meshUuid !== srcMesh.uuid || !cache.geo) {
-      srcMesh.updateWorldMatrix(true, false);
-      const geo = srcMesh.geometry.clone();
-      geo.applyMatrix4(srcMesh.matrixWorld); // → world space
-      // Nudge toward the front a hair so it doesn't z-fight neighbouring faces.
-      // (Along the normal, so it doesn't affect the planar UV projection below.)
-      const { worldN } = placement;
-      geo.translate(worldN.x * 0.002, worldN.y * 0.002, worldN.z * 0.002);
-      const modelUV = geo.getAttribute('uv');
-      cache = {
-        meshUuid: srcMesh.uuid,
-        geo,
-        modelUV: modelUV ? modelUV.array.slice() : null, // model's own UVs (static)
-        uvMode: null,
-      };
-      entry._conformCache = cache;
-      if (entry.mesh.geometry !== geo) { entry.mesh.geometry?.dispose?.(); entry.mesh.geometry = geo; }
-    } else if (entry.mesh.geometry !== cache.geo) {
-      entry.mesh.geometry?.dispose?.();
-      entry.mesh.geometry = cache.geo;
-    }
-
-    const geo = cache.geo;
-    const wantModel = !!cur?.useModelUVW && !!cache.modelUV;
-
-    if (wantModel) {
-      // Model's own UV unwrap — independent of the mapled placement, set once.
-      if (cache.uvMode !== 'model') {
-        geo.setAttribute('uv', new THREE.BufferAttribute(cache.modelUV.slice(), 2));
-        cache.uvMode = 'model';
-      }
+    src.updateWorldMatrix(true, false);
+    panel.matrix.copy(src.matrixWorld);
+    panel.matrixWorldNeedsUpdate = true;
+    const geo = src.geometry;
+    if (!geo.boundingBox) geo.computeBoundingBox();
+    const box = geo.boundingBox;
+    const axes = ['x','y','z'].map((key, i) => {
+      const world = new THREE.Vector3().setFromMatrixColumn(src.matrixWorld, i);
+      const extent = box.max[key] - box.min[key];
+      return { key, extent, size: extent * world.length(), up: world.normalize().y };
+    }).sort((a,b) => b.size - a.size);
+    const [horizontal, vertical] = Math.abs(axes[0].up) > Math.abs(axes[1].up)
+      ? [axes[1], axes[0]] : axes;
+    const u = panel.material.uniforms;
+    u.uHorizontal.value.set(0,0,0)[horizontal.key] = 1;
+    const sign = vertical.up < 0 ? -1 : 1;
+    u.uVertical.value.set(0,0,0)[vertical.key] = sign;
+    u.uOrigin.value.set(box.min[horizontal.key], sign > 0 ? box.min[vertical.key] : -box.max[vertical.key]);
+    u.uExtent.value.set(Math.max(horizontal.extent, 1e-9), Math.max(vertical.extent, 1e-9));
+    const bounds = map.useModelUVW ? getUVBounds(geo) : null;
+    // The tilted cube faces need their authored UV axes. Fit their UV island
+    // to the Mapled crop instead of projecting along the model's local axes.
+    const fitBoxUV = /(?:^|[^a-z0-9])box[tlr](?:$|[^a-z0-9])/i.test(name || '');
+    u.uModelUV.value = !!bounds && (fitBoxUV || bounds.fitsCrop);
+    if (bounds && fitBoxUV) {
+      u.uUVOrigin.value.set(bounds.minU, bounds.minV);
+      u.uUVExtent.value.set(bounds.width, bounds.height);
     } else {
-      // Planar projection follows the mapled placement → recompute the UV
-      // attribute only (positions/index stay cached on the GPU).
-      const pos = geo.attributes.position;
-      const { worldU, worldV, position: planePos, width, height } = placement;
-      let uvAttr = geo.getAttribute('uv');
-      if (!uvAttr || uvAttr.count !== pos.count) {
-        uvAttr = new THREE.BufferAttribute(new Float32Array(pos.count * 2), 2);
-        geo.setAttribute('uv', uvAttr);
-      }
-      const uv = uvAttr.array;
-      const tmp = new THREE.Vector3();
-      for (let i = 0; i < pos.count; i++) {
-        tmp.fromBufferAttribute(pos, i).sub(planePos);
-        uv[i * 2]     = tmp.dot(worldU) / width + 0.5;
-        uv[i * 2 + 1] = tmp.dot(worldV) / height + 0.5;
-      }
-      uvAttr.needsUpdate = true;
-      cache.uvMode = 'planar';
+      u.uUVOrigin.value.set(0, 0);
+      u.uUVExtent.value.set(1, 1);
     }
-
-    entry.geomKind = 'conform';
-    entry.conformUV = wantModel ? 'model' : 'planar';
-
-    // A single freeform/curved object can wrap around so that its far-side
-    // polygons sit behind the near ones. With depthWrite off they bleed through
-    // the front. Enable depth writing for conforming geometry so the nearest
-    // surface occludes the back faces (masked-out fragments discard, so they
-    // never write depth). Kept DoubleSide to tolerate inverted normals.
-    if (!entry.material.depthWrite) {
-      entry.material.depthWrite = true;
-      entry.material.needsUpdate = true;
-    }
+    u.uCenter.value.set(rect.x + rect.w/2 - map.x, rect.y + rect.h/2 - map.y);
+    u.uSize.value.set(rect.w, rect.h);
+    u.uPanelSign.value.set(rect.flipH ? -1 : 1, rect.flipV ? -1 : 1);
+    u.uMapSize.value.set(w * map.scale, h * map.scale);
+    u.uAngle.value = rect.rotation || 0;
+    u.uRot.value = map.rotation || 0;
+    u.uFlip.value.set(+!!map.flipH, +!!map.flipV);
+    u.uSrc.value = texture;
   }
 
   _updateSourceTexture(entry, src) {
@@ -360,124 +250,12 @@ export class MapledOverlay3D {
     }
     entry.srcTex = tex;
     entry.srcKey = src;
-    entry.material.uniforms.uSrc.value = tex;
     if (tex && tex.isVideoTexture) this.viewer?.trackVideoTexture?.(tex);
-  }
-
-  // Bake the LED rect union into the mask canvas. This runs once per refresh
-  // (group/LED/mapled change), NOT per frame.
-  _redrawMask(entry, cur, sz, leds) {
-    const ctx = entry.maskCtx;
-    ctx.clearRect(0, 0, MASK_W, MASK_H);
-    ctx.fillStyle = '#fff';
-
-    const sx = MASK_W / sz.w;
-    const sy = MASK_H / sz.h;
-
-    let any = false;
-    for (const led of leds) {
-      if (!led.map2d || led.map2d.w <= 0 || led.map2d.h <= 0) continue;
-      // Canvas coordinates → image pixel coordinates → mask texel coordinates.
-      const ix = (led.map2d.x - cur.x) / cur.scale;
-      const iy = (led.map2d.y - cur.y) / cur.scale;
-      const iw =  led.map2d.w        / cur.scale;
-      const ih =  led.map2d.h        / cur.scale;
-      ctx.fillRect(ix * sx, iy * sy, iw * sx, ih * sy);
-      any = true;
-    }
-    entry.maskTex.needsUpdate = true;
-    entry.mesh.visible = any;  // nothing to mask through → just hide the plane
   }
 
   _restoreLedVisibility() {
     for (const mesh of this._hiddenMeshes) mesh.visible = true;
     this._hiddenMeshes.clear();
-  }
-
-  // Mirror the overlay horizontally / vertically. The custom shader samples
-  // both the source and the mask at the same (flipped) UV, so the composited
-  // result stays aligned. Done via a uniform because the shader doesn't apply
-  // the per-texture transform matrix.
-  _applyFlip(entry, cur) {
-    entry.material.uniforms.uFlip.value.set(cur.flipH ? 1 : 0, cur.flipV ? 1 : 0);
-    entry.material.uniforms.uRot.value = cur.rotation || 0;
-  }
-
-  // ---------- Placement (unchanged math) ----------
-
-  _computeGroupPlacement(leds, cur, sz) {
-    const refLed = leds.find(l => l._mesh && l.map2d.w > 0 && l.map2d.h > 0);
-    if (!refLed) return null;
-    const refMesh = refLed._mesh;
-    refMesh.updateWorldMatrix(true, false);
-
-    if (!refMesh.geometry?.boundingBox) refMesh.geometry?.computeBoundingBox?.();
-    const lbox = refMesh.geometry?.boundingBox;
-    if (!lbox) return null;
-    const lsize  = lbox.getSize(new THREE.Vector3());
-    const lcenter = lbox.getCenter(new THREE.Vector3());
-
-    const wq = new THREE.Quaternion();
-    const wp = new THREE.Vector3();
-    const ws = new THREE.Vector3();
-    refMesh.matrixWorld.decompose(wp, wq, ws);
-
-    const axes = [
-      { ax: 'x', val: lsize.x, vec: new THREE.Vector3(1, 0, 0) },
-      { ax: 'y', val: lsize.y, vec: new THREE.Vector3(0, 1, 0) },
-      { ax: 'z', val: lsize.z, vec: new THREE.Vector3(0, 0, 1) },
-    ].sort((a, b) => a.val - b.val);
-    const thin = axes[0];
-    const inPlane = [axes[1], axes[2]].map(a => ({
-      ...a,
-      worldY: Math.abs(a.vec.clone().applyQuaternion(wq).y),
-    }));
-    inPlane.sort((a, b) => b.worldY - a.worldY);
-    const tall = inPlane[0];
-    const wide = inPlane[1];
-
-    const wsArr = [ws.x, ws.y, ws.z];
-    const idx = (a) => a === 'x' ? 0 : (a === 'y' ? 1 : 2);
-    const ledFaceW_world = wide.val * Math.abs(wsArr[idx(wide.ax)]);
-    const ledFaceH_world = tall.val * Math.abs(wsArr[idx(tall.ax)]);
-
-    const cw = refLed.map2d.w;
-    const ch = refLed.map2d.h;
-    if (cw <= 0 || ch <= 0) return null;
-
-    const wppX = ledFaceW_world / cw;
-    const wppY = ledFaceH_world / ch;
-
-    const worldU = wide.vec.clone().applyQuaternion(wq).normalize();
-    const worldV = tall.vec.clone().applyQuaternion(wq).normalize();
-    const worldN = thin.vec.clone().applyQuaternion(wq).normalize();
-
-    const refWorldCenter = lcenter.clone().applyMatrix4(refMesh.matrixWorld);
-
-    const mapledCxC = cur.x + sz.w * cur.scale / 2;
-    const mapledCyC = cur.y + sz.h * cur.scale / 2;
-    const refCxC    = refLed.map2d.x + cw / 2;
-    const refCyC    = refLed.map2d.y + ch / 2;
-
-    const dxC = mapledCxC - refCxC;
-    const dyC = mapledCyC - refCyC;
-
-    const offset = worldU.clone().multiplyScalar(dxC * wppX)
-      .add(worldV.clone().multiplyScalar(-dyC * wppY));
-
-    const planePos = refWorldCenter.clone().add(offset);
-    planePos.add(worldN.clone().multiplyScalar(0.002));
-
-    const m = new THREE.Matrix4().makeBasis(worldU, worldV, worldN);
-    const planeQuat = new THREE.Quaternion().setFromRotationMatrix(m);
-
-    return {
-      width:     sz.w * cur.scale * wppX,
-      height:    sz.h * cur.scale * wppY,
-      position:  planePos,
-      quaternion: planeQuat,
-      worldU, worldV, worldN,
-    };
   }
 
   _mapledSize(src) {
@@ -494,16 +272,9 @@ export class MapledOverlay3D {
     this.ledManager.removeEventListener('change',            this._onLedChanged);
 
     this._restoreLedVisibility();
-    for (const e of this._entries.values()) {
-      if (e.mesh.parent) e.mesh.parent.remove(e.mesh);
-      e.mesh.geometry?.dispose?.();
-      e.material?.dispose?.();
-      if (e.srcTex) {
-        this.viewer?.untrackVideoTexture?.(e.srcTex);
-        e.srcTex.dispose();
-      }
-      e.maskTex?.dispose?.();
-    }
+    for (const panel of this._panels.values()) panel.material.dispose();
+    this._panels.clear();
+    for (const entry of this._entries.values()) this._updateSourceTexture(entry, null);
     this._entries.clear();
     this.scene.remove(this.group);
   }

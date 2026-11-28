@@ -1,3 +1,4 @@
+import { breakObject, restoreBreaks } from './splitObject.js';
 // Central state for all LED panels detected/marked from the 3D model.
 //
 // Each LED record contains both 3D-space metadata (size from the bounding box,
@@ -29,6 +30,7 @@ export class LedManager extends EventTarget {
     this.selection = new Set();
     /** @type {THREE.Object3D|null} */
     this._modelRoot = null;
+    this.objectBreaks = new Map();
     /** Layout origin for new LEDs in 2D canvas (px). */
     this._next2dCursor = { x: 60, y: 60, rowHeight: 0 };
     this.pixelPitch = DEFAULT_PIXEL_PITCH;
@@ -58,6 +60,7 @@ export class LedManager extends EventTarget {
   }
 
   setModelRoot(root) {
+    this.objectBreaks.clear();
     this._modelRoot = root;
     this.clear();
   }
@@ -70,6 +73,69 @@ export class LedManager extends EventTarget {
     this._next2dCursor = { x: 60, y: 60, rowHeight: 0 };
     this._emit('change');
     this._emit('selection');
+  }
+
+  breakIntoParts(node, beforeChange) {
+    if (this.has(node.uuid)) return false;
+    if (!breakObject(node, this._modelRoot, this.objectBreaks, beforeChange)) return false;
+    this._emit('structure');
+    this._emit('change');
+    return true;
+  }
+
+  meshPath(mesh) {
+    const path = [];
+    for (let node = mesh; node !== this._modelRoot; node = node.parent) {
+      if (!node?.parent) return null;
+      path.unshift(node.parent.children.indexOf(node));
+    }
+    return path;
+  }
+
+  resolveSavedMeshes(items, root = this._modelRoot) {
+    const matches = new Map();
+    if (!root) return matches;
+    const uuids = new Map(), names = new Map(), used = new Set();
+    root.traverse(mesh => {
+      if (!mesh.isMesh) return;
+      uuids.set(mesh.uuid, mesh);
+      if (!names.has(mesh.name)) names.set(mesh.name, []);
+      names.get(mesh.name).push(mesh);
+    });
+    const bind = (item, mesh) => {
+      if (!mesh?.isMesh || used.has(mesh)) return;
+      matches.set(item.id, mesh);
+      used.add(mesh);
+    };
+    for (const item of items) bind(item, uuids.get(item.meshUuid));
+    for (const item of items) {
+      if (matches.has(item.id) || !Array.isArray(item.meshPath)) continue;
+      const mesh = item.meshPath.reduce((node, i) => node?.children[i], root);
+      if (mesh && (item.meshName == null || item.meshName === mesh.name)) bind(item, mesh);
+    }
+    // Older projects may only have the editable LED name and its world bounds.
+    const bounds = new Map();
+    for (const item of items) {
+      if (matches.has(item.id)) continue;
+      const named = names.get(item.meshName ?? item.name) || [];
+      if (named.length === 1) { bind(item, named[0]); continue; }
+      if (!item.world) continue;
+      const candidates = [];
+      for (const mesh of named.length ? named : uuids.values()) {
+        if (used.has(mesh)) continue;
+        if (!bounds.has(mesh)) {
+          mesh.updateWorldMatrix(true, false);
+          _bbox.setFromObject(mesh);
+          _bbox.getCenter(_center);
+          _bbox.getSize(_size);
+          bounds.set(mesh, [_center.x, _center.y, _center.z, _size.x, _size.y, _size.z]);
+        }
+        const w = item.world;
+        if ([w.cx,w.cy,w.cz,w.sx,w.sy,w.sz].every((n,i) => Math.abs(n - bounds.get(mesh)[i]) < 0.0001)) candidates.push(mesh);
+      }
+      if (candidates.length === 1) bind(item, candidates[0]);
+    }
+    return matches;
   }
 
   list() { return [...this.leds.values()]; }
@@ -109,6 +175,7 @@ export class LedManager extends EventTarget {
     const record = /** @type {LedRecord} */ ({
       id,
       meshUuid: mesh.uuid,
+      meshPath: this.meshPath(mesh),
       name: mesh.name || `LED_${this.leds.size + 1}`,
       color,
       // Real-world dimensions (mm).
@@ -524,10 +591,13 @@ export class LedManager extends EventTarget {
     return {
       v: 1,
       pixelPitch: this.pixelPitch,
+      objectBreaks: [...this.objectBreaks.keys()],
       selection: [...this.selection],
       leds: this.list().map((l) => ({
         id: l.id,
         meshUuid: l.meshUuid,
+        meshName: l._mesh?.name ?? l.meshName,
+        meshPath: l.meshPath,
         name: l.name,
         color: l.color,
         realW: l.realW, realH: l.realH,
@@ -553,24 +623,19 @@ export class LedManager extends EventTarget {
     this._byMesh.clear();
     this.selection.clear();
 
-    // Build mesh lookup maps.
-    const byUuid = new Map();
-    const byName = new Map();
-    if (modelRoot) {
-      modelRoot.traverse((o) => {
-        if (o.isMesh) {
-          byUuid.set(o.uuid, o);
-          if (o.name && !byName.has(o.name)) byName.set(o.name, o);
-        }
-      });
+    if (snap.objectBreaks || this.objectBreaks.size) {
+      restoreBreaks(modelRoot, this.objectBreaks, snap.objectBreaks || []);
+      this._emit('structure');
     }
+
+    const matches = this.resolveSavedMeshes(snap.leds, modelRoot);
 
     this.pixelPitch = snap.pixelPitch ?? this.pixelPitch;
 
     for (const rawItem of snap.leds) {
       // Default new fields when restoring an older snapshot.
       const item = { group: '', locked: false, ...rawItem };
-      const mesh = byUuid.get(item.meshUuid) || byName.get(item.name);
+      const mesh = matches.get(item.id);
       if (mesh) {
         // Re-tint mesh, keeping the same material color from the snapshot.
         const origMat = mesh.material;
@@ -585,12 +650,14 @@ export class LedManager extends EventTarget {
         mesh.material = ledMat;
         const rec = {
           ...item,
+          meshUuid: mesh.uuid,
+          meshPath: this.meshPath(mesh),
           _origMaterial: origMat,
           _mesh: mesh,
           restoreOriginalMaterial: () => { if (origMat) mesh.material = origMat; },
         };
         this.leds.set(item.id, rec);
-        this._byMesh.set(item.meshUuid, rec);
+        this._byMesh.set(mesh.uuid, rec);
       } else {
         // Orphan (no mesh in scene) — store for 2D-only rendering.
         this.leds.set(item.id, {

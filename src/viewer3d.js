@@ -339,6 +339,13 @@ export class Viewer3D extends EventTarget {
     this.dispatchEvent(new CustomEvent('model-loaded', { detail: { root } }));
   }
 
+  refreshMeshIndex() {
+    this.clearHighlight(true);
+    this._allMeshes = [];
+    this.modelRoot?.traverse(node => { if (node.isMesh) this._allMeshes.push(node); });
+    this.invalidateShadows();
+  }
+
   // Frame the camera to fully encompass an object.
   fitToObject(obj, paddingFactor = 1.4) {
     const box = new THREE.Box3().setFromObject(obj);

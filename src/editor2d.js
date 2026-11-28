@@ -77,6 +77,9 @@ export class Editor2D extends EventTarget {
     this._dragLed = null;
     this._dragGroup = null;   // [{led, x0, y0}] for moving a multi-selection together
     this._dragStart = null;
+    this._pendingLedMove = null;
+    this._ledMoveFrame = null;
+    this._ledEdited = false;
     this._lastPointer = null;
     this._marquee = null;     // { wx0, wy0, wx1, wy1, additive, base, moved }
 
@@ -523,6 +526,8 @@ export class Editor2D extends EventTarget {
       const m = l.map2d;
       if (axis === 'h') m.x = (x0 + x1) - (m.x + m.w);
       else m.y = (y0 + y1) - (m.y + m.h);
+      if (axis === 'h') m.flipH = !m.flipH;
+      else m.flipV = !m.flipV;
       // Mirror any rotation so the panel orientation flips too.
       if (m.rotation) m.rotation = -m.rotation;
     }
@@ -704,7 +709,7 @@ export class Editor2D extends EventTarget {
   _bind() {
     const c = this.canvas;
     c.addEventListener('pointerdown', (e) => this._onDown(e));
-    c.addEventListener('pointermove', (e) => this._onMove(e));
+    c.addEventListener('pointermove', (e) => this._queueMove(e));
     c.addEventListener('pointerup', (e) => this._onUp(e));
     c.addEventListener('pointercancel', (e) => this._onUp(e));
     c.addEventListener('wheel', (e) => this._onWheel(e), { passive: false });
@@ -783,7 +788,23 @@ export class Editor2D extends EventTarget {
     }
   }
 
-  _onMove(e) {
+  _queueMove(e) {
+    if (!this._dragLed) {
+      this._onMove(e);
+      return;
+    }
+
+    this._pendingLedMove = e;
+    if (this._ledMoveFrame !== null) return;
+    this._ledMoveFrame = requestAnimationFrame(() => {
+      this._ledMoveFrame = null;
+      const move = this._pendingLedMove;
+      this._pendingLedMove = null;
+      this._onMove(move);
+    });
+  }
+
+  _onMove(e, redraw = true) {
     const rect = this.canvas.getBoundingClientRect();
     const px = e.clientX - rect.left, py = e.clientY - rect.top;
     this._lastPointer = { px, py };
@@ -858,8 +879,8 @@ export class Editor2D extends EventTarget {
       this._applyResize(led, this._mode.slice('resize-'.length), w, e.shiftKey);
     }
 
-    this.ledManager._emit('change');
-    this.dispatchEvent(new CustomEvent('led-edited', { detail: led }));
+    this._ledEdited = true;
+    if (redraw) this.render();
   }
 
   _applyMapledTransform(world) {
@@ -953,6 +974,16 @@ export class Editor2D extends EventTarget {
   }
 
   _onUp(e) {
+    if (this._ledMoveFrame !== null) {
+      cancelAnimationFrame(this._ledMoveFrame);
+      this._ledMoveFrame = null;
+      const move = this._pendingLedMove;
+      this._pendingLedMove = null;
+      this._onMove(move, false);
+    }
+    const editedLed = this._ledEdited ? this._dragLed : null;
+    this._ledEdited = false;
+
     try { this.canvas.releasePointerCapture(e.pointerId); } catch {}
     // Finish a marquee: a click without drag clears the selection (unless additive).
     if (this._mode === 'marquee') {
@@ -968,7 +999,13 @@ export class Editor2D extends EventTarget {
     this._dragStart = null;
     this.container.classList.remove('panning');
     this._updateCursor(this._lastPointer?.px ?? 0, this._lastPointer?.py ?? 0);
-    this.render();
+    // Commit once so the 3D overlay, project state, and sidebars update together.
+    if (editedLed) {
+      this.ledManager._emit('change');
+      this.dispatchEvent(new CustomEvent('led-edited', { detail: editedLed }));
+    } else {
+      this.render();
+    }
   }
 
   _onWheel(e) {
@@ -1127,6 +1164,7 @@ export class Editor2D extends EventTarget {
     ctx.translate(this.viewTx, this.viewTy);
     ctx.scale(this.viewScale, this.viewScale);
     this._drawMapledLive();
+    this._drawFlippedPanels();
     ctx.restore();
 
     ctx.save();
@@ -1166,16 +1204,23 @@ export class Editor2D extends EventTarget {
     const dpr = this._offDpr;
     const main = this.ctx;
 
-    const bg = this._bgCtx;
-    bg.setTransform(dpr, 0, 0, dpr, 0, 0);
-    bg.clearRect(0, 0, W, H);
-    bg.save();
-    bg.translate(this.viewTx, this.viewTy);
-    bg.scale(this.viewScale, this.viewScale);
-    this.ctx = bg;
-    this._drawGrid(W, H);
-    this.ctx = main;
-    bg.restore();
+    const gridKey = [W, H, dpr, this.viewTx, this.viewTy, this.viewScale, this.gridSize].join('/');
+    if (gridKey !== this._gridCacheKey) {
+      const bg = this._bgCtx;
+      bg.setTransform(dpr, 0, 0, dpr, 0, 0);
+      bg.clearRect(0, 0, W, H);
+      bg.save();
+      bg.translate(this.viewTx, this.viewTy);
+      bg.scale(this.viewScale, this.viewScale);
+      this.ctx = bg;
+      this._drawGrid(W, H);
+      this.ctx = main;
+      bg.restore();
+      this._gridCacheKey = gridKey;
+    }
+    this._flippedLeds = this._activeGroupLeds().filter(led =>
+      !led.hidden && (led.map2d.flipH || led.map2d.flipV)
+    );
 
     const fg = this._fgCtx;
     fg.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1226,6 +1271,37 @@ export class Editor2D extends EventTarget {
     ctx.strokeStyle = 'rgba(129,172,255,0.4)';
     ctx.lineWidth = 1 / this.viewScale;
     ctx.strokeRect(cur.x, cur.y, sz.w * cur.scale, sz.h * cur.scale);
+  }
+
+  // Preview the reflected crop inside each flipped panel's rotated rectangle.
+  _drawFlippedPanels() {
+    const map = this._currentMapled();
+    if (!map?.image) return;
+    const ctx = this.ctx;
+    const size = this._mapledNaturalSize(map.image);
+    for (const led of this._flippedLeds) {
+      const m = led.map2d;
+      const cx = m.x + m.w / 2, cy = m.y + m.h / 2;
+      const angle = m.rotation || 0;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(angle);
+      ctx.beginPath();
+      ctx.rect(-m.w / 2, -m.h / 2, m.w, m.h);
+      ctx.clip();
+      // Restore the cached grid so translucent pixels blend only once.
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+      ctx.drawImage(this._bgCanvas, 0, 0);
+      ctx.restore();
+      ctx.scale(m.flipH ? -1 : 1, m.flipV ? -1 : 1);
+      ctx.rotate(-angle);
+      ctx.translate(-cx, -cy);
+      ctx.globalAlpha = this._renderMode === 'preview' ? 1 : map.opacity;
+      this._drawMapledImage(map, size);
+      ctx.restore();
+    }
   }
 
   // The cached foreground: LED panels (setup) or the dark mask + LED borders

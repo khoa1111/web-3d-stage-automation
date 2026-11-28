@@ -53,6 +53,7 @@ export class UndoStack {
       label,
       ts: Date.now(),
       pixelPitch: this.ledManager.pixelPitch,
+      objectBreaks: [...this.ledManager.objectBreaks.keys()],
       selection: [...this.ledManager.selection],
       leds: this.ledManager.list().map(_serializeLed),
       view: {
@@ -85,6 +86,8 @@ export function _serializeLed(led) {
   return {
     id: led.id,
     meshUuid: led.meshUuid,
+    meshName: led._mesh?.name ?? led.meshName,
+    meshPath: led.meshPath,
     name: led.name,
     color: led.color,
     realW: led.realW,
