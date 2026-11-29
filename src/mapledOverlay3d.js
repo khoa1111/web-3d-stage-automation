@@ -21,6 +21,7 @@ const VERT = `
 
 const FRAG = `
   uniform sampler2D uSrc;
+  uniform bool uDecodeVideo;
   uniform vec2 uFlip, uMapSize;
   uniform float uRot;
   varying vec2 vUv;
@@ -32,7 +33,17 @@ const FRAG = `
     if (any(lessThan(p,vec2(0.0))) || any(greaterThan(p,vec2(1.0)))) discard;
     vec4 color = texture2D(uSrc, vec2(p.x,1.0-p.y));
     if (color.a < 0.01) discard;
+    // Three.js uploads video as RGBA8, while sRGB still images are decoded
+    // by the sampler. Convert video to the same linear working space.
+    if (uDecodeVideo) {
+      color.rgb = mix(
+        pow((color.rgb + 0.055) / 1.055, vec3(2.4)),
+        color.rgb / 12.92,
+        vec3(lessThanEqual(color.rgb, vec3(0.04045)))
+      );
+    }
     gl_FragColor = color;
+    #include <colorspace_fragment>
   }
 `;
 
@@ -157,6 +168,7 @@ export class MapledOverlay3D {
           uPanelSign: { value: new THREE.Vector2(1, 1) },
           uSize: { value: new THREE.Vector2() }, uCenter: { value: new THREE.Vector2() },
           uMapSize: { value: new THREE.Vector2() }, uFlip: { value: new THREE.Vector2() },
+          uDecodeVideo: { value: false },
           uSrc: { value: null }, uAngle: { value: 0 }, uRot: { value: 0 }, uModelUV: { value: false },
         },
         vertexShader: VERT, fragmentShader: FRAG, side: THREE.DoubleSide,
@@ -208,6 +220,7 @@ export class MapledOverlay3D {
     u.uRot.value = map.rotation || 0;
     u.uFlip.value.set(+!!map.flipH, +!!map.flipV);
     u.uSrc.value = texture;
+    u.uDecodeVideo.value = !!texture?.isVideoTexture;
   }
 
   _updateSourceTexture(entry, src) {
