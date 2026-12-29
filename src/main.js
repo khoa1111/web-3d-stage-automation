@@ -1201,7 +1201,8 @@ function enterViewerMode() {
 
 // Start auto-save. If the URL points at a published project (/<slug>), load it;
 // otherwise offer to restore the previous local session.
-sections.startAutoSave();
+const sample09=location.hostname==='stage-preview.felic.studio' && location.pathname==='/' && location.search==='?sample=two-led';
+if(!sample09) sections.startAutoSave();
 const _slug = location.pathname.replace(/^\/+|\/+$/g, '');
 if (_slug && /^[a-z0-9][a-z0-9-]{0,62}$/.test(_slug)) {
   const _editMode = new URLSearchParams(location.search).has('edit');
@@ -1212,11 +1213,17 @@ if (_slug && /^[a-z0-9][a-z0-9-]{0,62}$/.test(_slug)) {
   showLoading(t('toast.loaded'));
   sections.loadFromServer(_slug).finally(() => hideLoading());
 } else {
-  sections.maybeOfferRestore();
+  if(sample09){
+    document.title='[DEV SAMPLE] Two LEDs';
+    showLoading('Demo · 2 LED');
+    import('./sample09.js').then(m=>m.openSample(sections))
+      .then(()=>toast('Demo · Auto-save off','success'))
+      .catch(e=>toast(e.message,'error')).finally(hideLoading);
+  }else sections.maybeOfferRestore();
 }
 
 // Expose for debugging and for the UI's internal handlers (lock toggle uses it).
 window.__app = { ledManager, viewer, editor, ui, undo, sections, scenes, importMapledForGroup, openMapledMenu, utils: { toast } };
 
 import { mountReview } from './review.mjs';
-if (!document.body.classList.contains('viewer-mode')) mountReview(editor,ledManager);
+if (!document.body.classList.contains('viewer-mode')) mountReview(editor,ledManager,undo);

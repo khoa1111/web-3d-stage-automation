@@ -18,7 +18,7 @@ export function mediaStatus(image) {
   return 'loading';
 }
 
-export function mountReview(editor,ledManager) {
+export function mountReview(editor,ledManager,undo) {
   const bar=document.querySelector('.statusbar');
   const controls=document.getElementById('video-controls');
   const dock=document.createElement('div');
@@ -61,6 +61,7 @@ export function mountReview(editor,ledManager) {
   const watch=new MutationObserver(update);
   for(const el of [controls,document.getElementById('vid-seek')])watch.observe(el,{attributes:true,attributeFilter:['class']});
   update();
+  button('Mapping',async()=>{const {openLayout}=await import('./layout.mjs');openLayout(ledManager,undo);});
   button('Preflight',()=>{
     const dialog=document.createElement('dialog');
     dialog.className='map-batch review-media';

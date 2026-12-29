@@ -1375,3 +1375,9 @@ body:has(.review-dock:not(:empty)) .layout{height:calc(100vh - var(--topbar-h) -
  .statusbar:has(.review-tools) :is(#status-mode,#status-fps){display:none}
  .review-tools button{padding-inline:5px}
 }
+
+.pixel-editor select{width:100%}
+.pixel-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 16px}
+.pixel-grid label{min-width:0}
+.pixel-grid input{min-width:0;width:100%;padding:10px;border-radius:6px;background:var(--bg);border:1px solid var(--border-md);color:var(--text);font:inherit;font-variant-numeric:tabular-nums}
+@media(max-width:500px){.statusbar:has(.review-tools) #status-text{display:none}.review-tools{overflow:auto;min-width:0;flex:1}}
