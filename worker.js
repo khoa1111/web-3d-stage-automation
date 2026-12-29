@@ -18,7 +18,7 @@ import { handleAsset }  from './functions/api/saves/[slug]/asset/[key].js';
 import { handleStats }  from './functions/api/stats.js';
 import { getSession }   from './functions/_lib/auth.js';
 import { error, isValidSlug } from './functions/_lib/util.js';
-import { getMeta, purgeExpired } from './functions/_lib/meta.js';
+import { getMeta } from './functions/_lib/meta.js';
 
 // Serve a static asset, adding cache headers. Long-lived immutable media
 // (fonts, images, icons, models under /assets) caches for a week; app code
@@ -46,7 +46,7 @@ export default {
     const path = url.pathname;
     if (path === '/__dev/health' && request.method === 'GET') {
       await env.BUCKET.head('stage-preview-healthcheck');
-      return Response.json({environment:'stage-preview', revision:'SP-DEV-04', storage:'reachable'}, {headers:{'Cache-Control':'no-store'}});
+      return Response.json({environment:'stage-preview', revision:'SP-DEV-05', storage:'reachable'}, {headers:{'Cache-Control':'no-store'}});
     }
     const m    = request.method;
 
