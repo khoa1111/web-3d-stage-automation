@@ -1343,3 +1343,17 @@ dialog::backdrop { background: rgba(0,0,0,0.65); backdrop-filter: blur(4px); }
   .brand > div { display: none; }
   .brand { margin-right: 0; }
 }
+
+.viewer-mode #batch-mapled{display:none}
+dialog.map-batch{margin:auto;width:min(550px,94vw);max-height:86dvh;overflow:auto;border-radius:14px;padding:24px;background:var(--panel);color:var(--text);border:1px solid var(--border-md);font:14px var(--font-sans)}
+.map-batch::backdrop{background:#080a1ec9}
+.map-batch p,.map-batch input,.map-rows{margin:14px 0;line-height:1.5}
+.map-batch label{display:flex;align-items:center;gap:14px;margin:8px 0}
+.map-batch span{flex:1;min-width:0;text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
+.map-batch select,.map-batch button{max-width:100%;padding:9px;border:1px solid var(--border-md);background:var(--bg);color:var(--text);border-radius:8px}
+.map-rows select{width:47%}
+.map-batch footer{display:flex;justify-content:flex-end;gap:12px}
+.map-batch button{cursor:pointer}
+.map-batch button.btn-primary{background:var(--accent);color:var(--bg);font-weight:bold}
+.map-batch button:disabled{opacity:.55;cursor:default}
+.map-batch [role=status]{color:var(--sel);overflow-wrap:anywhere}

@@ -46,7 +46,7 @@ export default {
     const path = url.pathname;
     if (path === '/__dev/health' && request.method === 'GET') {
       await env.BUCKET.head('stage-preview-healthcheck');
-      return Response.json({environment:'stage-preview', revision:'SP-DEV-05', storage:'reachable'}, {headers:{'Cache-Control':'no-store'}});
+      return Response.json({environment:'stage-preview', revision:'SP-DEV-06', storage:'reachable'}, {headers:{'Cache-Control':'no-store'}});
     }
     const m    = request.method;
 

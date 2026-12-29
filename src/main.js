@@ -1003,6 +1003,18 @@ groupSelect.addEventListener('change', () => {
 // "Import Image / Video" (2D tab): only enabled/highlighted when a specific
 // group is active (not "All"), since the import targets the active group.
 const import2dBtn = $('#btn-import-2d');
+const batchButton=document.createElement('button');
+batchButton.className='tool-btn tool-btn-primary';
+batchButton.textContent='Multi-MapLED';
+batchButton.id='batch-mapled';
+import2dBtn.after(batchButton);
+batchButton.onclick=async()=>{
+  if (_viewerMode) return;
+  try {
+    const {openMapBatch}=await import('./mapBatch.js');
+    openMapBatch({editor,ledManager,videoSync,urls:_mapledObjectUrls,rebuild:rebuildGroupDropdown});
+  } catch(err){toast(err.message,'error')}
+};
 function updateImport2dBtn() {
   const enabled = groupSelect.value !== GROUP_ALL;
   import2dBtn.disabled = !enabled;
