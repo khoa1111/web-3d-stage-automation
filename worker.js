@@ -44,6 +44,10 @@ export default {
   async fetch(request, env, ctx) {
     const url  = new URL(request.url);
     const path = url.pathname;
+    if (path === '/__dev/health' && request.method === 'GET') {
+      await env.BUCKET.head('stage-preview-healthcheck');
+      return Response.json({environment:'stage-preview', revision:'SP-DEV-04', storage:'reachable'}, {headers:{'Cache-Control':'no-store'}});
+    }
     const m    = request.method;
 
     // Auth gate. Two tiers: 'admin' (full access incl. the dashboard) and
@@ -97,7 +101,7 @@ export default {
 
     // ---- Asset streaming ----
     if ((hit = path.match(/^\/api\/saves\/([^/]+)\/asset\/([^/]+)$/))) {
-      return handleAsset(env, hit[1], hit[2]);
+      return handleAsset(env, hit[1], hit[2], request);
     }
 
     // ---- Slug page routing ----
@@ -118,10 +122,4 @@ export default {
     return serveStatic(request, env);
   },
 
-  // Cron entry point: remove projects that have been inactive past the
-  // retention window (3 months) along with their stored data. Configure the
-  // schedule in wrangler.jsonc ([triggers].crons).
-  async scheduled(event, env, ctx) {
-    ctx.waitUntil(purgeExpired(env).catch(() => {}));
-  },
 };

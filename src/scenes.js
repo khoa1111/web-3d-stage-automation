@@ -30,6 +30,7 @@ export class SceneManager extends EventTarget {
     for (const c of this.containers) this._buildHud(c);
     this._render();
     this._renderAudio();
+    editor.addEventListener("master-audio-changed", () => this._renderAudio());
   }
 
   // ---- public API ----
@@ -112,6 +113,7 @@ export class SceneManager extends EventTarget {
       <span class="scene-sep"></span>
       <div class="master-audio-wrap">
         <button class="master-audio-btn" title="Master audio" aria-label="Master audio"></button>
+        <button type="button" class="volume-toggle" aria-label="Master volume" aria-expanded="false">100%</button>
         <div class="master-audio-vol">
           <input type="range" min="0" max="100" value="100" aria-label="Master volume" />
         </div>
@@ -127,6 +129,22 @@ export class SceneManager extends EventTarget {
       vol:     hud.querySelector('.master-audio-vol input'),
     };
     this._huds.push(entry);
+    const volumeToggle = hud.querySelector('.volume-toggle');
+    const panel = hud.querySelector('.master-audio-vol');
+    panel.id = 'master-volume-' + this._huds.length;
+    volumeToggle.setAttribute('aria-controls', panel.id);
+    const expand = (open) => {
+      volumeToggle.setAttribute('aria-expanded', String(open));
+      panel.classList.toggle('is-open', open);
+    };
+    volumeToggle.addEventListener('click', () => expand(!panel.classList.contains('is-open')));
+    const wrap = volumeToggle.parentElement;
+    wrap.addEventListener('focusout', e => {
+      if (!wrap.contains(e.relatedTarget)) expand(false);
+    });
+    wrap.addEventListener('keydown', e => {
+      if (e.key === 'Escape') { expand(false); volumeToggle.focus(); }
+    });
 
     hud.querySelector('.scene-prev').addEventListener('click', () => this.prev());
     hud.querySelector('.scene-next').addEventListener('click', () => this.next());
@@ -218,7 +236,12 @@ export class SceneManager extends EventTarget {
       h.audioBtn.classList.toggle('is-off', !on);
       h.audioBtn.title = on ? 'Master audio (on)' : 'Master audio (off)';
       h.audioBtn.innerHTML = on ? AUDIO_ON_ICON : AUDIO_OFF_ICON;
-      if (document.activeElement !== h.vol) h.vol.value = String(vol);
+      h.audioBtn.setAttribute('aria-pressed', String(!on));
+      h.audioBtn.setAttribute('aria-label', 'Mute master audio');
+      const toggle = h.hud.querySelector('.volume-toggle');
+      toggle.textContent = vol + '%';
+      toggle.setAttribute('aria-label', 'Master volume ' + vol + '%');
+      if (+h.vol.value !== vol) h.vol.value = String(vol);
     }
   }
 

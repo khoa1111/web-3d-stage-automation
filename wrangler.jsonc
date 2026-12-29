@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "web-3d-stage-automation",
+  "name": "claude-3dweb-testing",
   "main": "worker.js",
   "compatibility_date": "2026-05-31",
   "observability": {
@@ -12,20 +12,16 @@
   "assets": {
     "directory": ".",
     "binding": "ASSETS",
-    // Worker runs first for all requests. The worker serves API routes and
-    // handles /<slug> page routing; everything else falls through to static assets
-    // via env.ASSETS.fetch().
     "run_worker_first": true
   },
   "r2_buckets": [
     {
       "binding": "BUCKET",
-      "bucket_name": "stage-assets"
+      "bucket_name": "stage-assets-dev"
     }
   ],
-  // Daily sweep that auto-deletes projects inactive for the retention window
-  // (3 months) and removes their stored data. See worker.js `scheduled`.
   "triggers": {
-    "crons": ["0 4 * * *"]
-  }
+    "crons": []
+  },
+  "workers_dev": true
 }
