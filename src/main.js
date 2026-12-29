@@ -1217,3 +1217,6 @@ if (_slug && /^[a-z0-9][a-z0-9-]{0,62}$/.test(_slug)) {
 
 // Expose for debugging and for the UI's internal handlers (lock toggle uses it).
 window.__app = { ledManager, viewer, editor, ui, undo, sections, scenes, importMapledForGroup, openMapledMenu, utils: { toast } };
+
+import { mountReview } from './review.mjs';
+if (!document.body.classList.contains('viewer-mode')) mountReview(editor,ledManager);

@@ -1357,3 +1357,21 @@ dialog.map-batch{margin:auto;width:min(550px,94vw);max-height:86dvh;overflow:aut
 .map-batch button.btn-primary{background:var(--accent);color:var(--bg);font-weight:bold}
 .map-batch button:disabled{opacity:.55;cursor:default}
 .map-batch [role=status]{color:var(--sel);overflow-wrap:anywhere}
+
+.review-focus .layout>.sidebar-wrap{display:none}
+.review-tools{display:flex;gap:4px;flex:none}
+.review-tools button{font:600 12px var(--font-sans);color:var(--text);background:transparent;padding:4px 9px;border:0;border-radius:5px;cursor:pointer}
+.review-tools button:hover,.review-tools button[aria-pressed=true]{background:var(--accent);color:var(--bg)}
+.statusbar #status-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.review-dock:empty{display:none}
+body:has(.review-dock:not(:empty)) .layout{height:calc(100vh - var(--topbar-h) - var(--statusbar-h) - 48px)}
+.review-dock .topbar-video{height:48px;background:var(--bg-2);border-radius:0;overflow-x:auto}
+.review-dock #vid-seek{flex:1;min-width:100px}
+.review-media ul{padding:0;list-style:none}
+.review-media li{padding:9px 0;overflow-wrap:anywhere;border-top:1px solid var(--border)}
+.review-media .attention{color:#ffca87}
+@media(max-width:680px){
+ .statusbar:has(.review-tools){gap:4px;padding:0 6px}
+ .statusbar:has(.review-tools) :is(#status-mode,#status-fps){display:none}
+ .review-tools button{padding-inline:5px}
+}
