@@ -12,6 +12,7 @@ export class UI {
     /** @type {Array<{node, name:string, depth:number, isGroup:boolean}>} */
     this._objectIndex = [];
     this._meshRows = new Map();
+    this._page=0;
     this._search = '';
     /** Last LED clicked in the LED list — anchor for Shift+click range selection. */
     this._lastClickedLedId = null;
@@ -36,6 +37,13 @@ export class UI {
 
     // Reflect the 3D-view highlight set in the object tree (and scroll to it).
     viewer3d.addEventListener?.('highlight-changed', () => {
+      if(this._paged && ![...this._meshRows.keys()].some(m=>this.viewer.isHighlighted(m))){
+        if(this._objectIndex.some(x=>!x.isGroup&&this.viewer.isHighlighted(x.node))){
+          this._jumpHighlight=true;
+          this.renderObjectTree();
+          this._jumpHighlight=false;
+        }
+      }
       for (const [mesh, row] of this._meshRows) {
         row.classList.toggle('is-highlight', this.viewer.isHighlighted(mesh));
       }
@@ -64,12 +72,14 @@ export class UI {
     });
 
     $('#search-obj').addEventListener('input', (e) => {
+      this._page=0;
       this._search = e.target.value.toLowerCase();
       this.renderObjectTree();
     });
   }
 
   setModel(root) {
+    this._page=0;
     this._treeRoot = root;
     this._objectIndex = [];
     if (root) {
@@ -128,7 +138,40 @@ export class UI {
     };
     if (this._treeRoot) summarize(this._treeRoot);
 
-    filtered.forEach((item) => {
+    // Bound row creation on large imports. Search and selection still span the model.
+    const pageSize=200;
+    this._paged=filtered.length>pageSize;
+    if(!this._pager){
+      const nav=document.createElement('nav');
+      nav.style.cssText='align-items:center;justify-content:space-between;padding:4px 8px;flex:none;font-size:12px';
+      nav.innerHTML='<button class="btn btn-sm btn-navy">‹</button><span></span><button class="btn btn-sm btn-navy">›</button>';
+      const [prev,next]=nav.querySelectorAll('button');
+      const jump=step=>{this._page+=step;this.renderObjectTree();list.scrollTop=0};
+      prev.onclick=()=>jump(-1);next.onclick=()=>jump(1);
+      list.before(nav);
+      this._pager={nav,prev,next,label:nav.querySelector('span')};
+    }
+    const {nav,prev,next,label}=this._pager;
+    nav.style.display=this._paged?'flex':'none';
+    const vi=document.documentElement.lang!=='en';
+    prev.setAttribute('aria-label',vi?'Trang trước':'Previous page');
+    next.setAttribute('aria-label',vi?'Trang sau':'Next page');
+    if(this._paged&&(this._scrollPending||this._jumpHighlight)){
+      const match=filtered.findIndex(({node,isGroup})=>{
+        if(isGroup)return false;
+        if(this._jumpHighlight)return this.viewer.isHighlighted(node);
+        const led=this.ledManager.findByMesh(node.uuid);
+        return led&&this.ledManager.isSelected(led.id);
+      });
+      if(match>=0)this._page=Math.floor(match/pageSize);
+    }
+    this._page=Math.max(0,Math.min(this._page,Math.ceil(filtered.length/pageSize)-1));
+    const offset=this._page*pageSize;
+    const page=filtered.slice(offset,offset+pageSize);
+    label.textContent=(offset+1)+'–'+(offset+page.length)+' / '+filtered.length;
+    prev.disabled=this._page===0;
+    next.disabled=offset+page.length>=filtered.length;
+    page.forEach((item) => {
       const { node, name, depth, isGroup } = item;
 
       let ledStatus = 'none';

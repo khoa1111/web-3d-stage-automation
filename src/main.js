@@ -439,11 +439,21 @@ function formatTime(sec) {
 }
 
 // ============ Auto-detect / Clear LEDs ============
-$('#btn-autodetect').addEventListener('click', () => {
+$('#btn-autodetect').addEventListener('click', async () => {
   if (!viewer.modelRoot) {
     toast(t('toast.import3dFirst'), 'warn');
     return;
   }
+  const model=viewer.modelRoot;
+  const {chooseGrids}=await import('./gridDetect.mjs');
+  if(model!==viewer.modelRoot||document.querySelector('dialog[open]'))return;
+  chooseGrids(model,ledManager,undo,detectBroad,n=>{
+    rebuildGroupDropdown();
+    toast(t('toast.detected',{n}),'success');
+  });
+});
+
+function detectBroad(){
   undo.pushSnapshot('auto-detect');
 
   // Single batched mutation. Without this, each add() emits 'change', which
@@ -488,7 +498,7 @@ $('#btn-autodetect').addEventListener('click', () => {
 
   if (total) toast(t('toast.detected', { n: total }), 'success');
   else toast(t('toast.detected.none'), 'info', 5000);
-});
+}
 
 $('#btn-clear-led').addEventListener('click', () => {
   if (!ledManager.list().length) return;
