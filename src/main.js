@@ -1018,7 +1018,7 @@ function enterViewerMode() {
 
 // Start auto-save. If the URL points at a published project (/<slug>), load it;
 // otherwise offer to restore the previous local session.
-const sample09=location.hostname==='stage-preview.felic.studio' && location.pathname==='/' && ['?sample=two-led','?sample=sync'].includes(location.search);
+const sample09=location.hostname==='stage-preview.felic.studio' && location.pathname==='/' && ['?sample=two-led','?sample=sync','?sample=benchmark'].includes(location.search);
 if(!sample09) sections.startAutoSave();
 const _slug = location.pathname.replace(/^\/+|\/+$/g, '');
 if (_slug && /^[a-z0-9][a-z0-9-]{0,62}$/.test(_slug)) {
@@ -1033,8 +1033,13 @@ if (_slug && /^[a-z0-9][a-z0-9-]{0,62}$/.test(_slug)) {
   if(sample09){
     document.title='[DEV SAMPLE] Two LEDs';
     showLoading('Demo · 2 LED');
-    import('./sample09.js?r=10').then(m=>m.openSample(sections,location.search==='?sample=sync'))
-      .then(()=>toast('Demo · Auto-save off','success'))
+    import('./sample09.js?r=10').then(m=>m.openSample(sections,location.search!=='?sample=two-led'))
+      .then(async()=>{
+        if(location.search==='?sample=benchmark'){
+          const {mountBenchmark}=await import('./benchmark.mjs');
+          mountBenchmark(videoSync);
+        }else toast('Demo · Auto-save off','success');
+      })
       .catch(e=>toast(e.message,'error')).finally(hideLoading);
   }else sections.maybeOfferRestore();
 }
