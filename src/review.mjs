@@ -70,10 +70,29 @@ export function mountReview(editor,ledManager,undo) {
       {missing:'Missing media',live:'Live · cannot package',error:'Media error',loading:'Loading',ready:'Ready'};
     dialog.innerHTML='<h2 id="check-title"></h2><p role="status"></p><ul></ul><footer><button></button><button class="btn-primary"></button></footer>';
     dialog.querySelector('h2').textContent=vi()?'Preflight · Nguồn LED':'Preflight · LED media';
+    const audio=document.createElement('select');
+    audio.setAttribute('aria-label',vi()?'Nguồn âm thanh':'Audio source');
+    const label=document.createElement('label');
+    label.append(vi()?'Nguồn âm thanh':'Audio source',audio);
+    dialog.querySelector('footer').before(label);
     function check(){
       const list=dialog.querySelector('ul');
       list.replaceChildren();
       const groups=ledManager.listGroups(), states=editor.getGroupsMap();
+      const sources=groups.filter(key=>states.get(key)?.image instanceof HTMLVideoElement);
+      label.style.display=sources.length?'flex':'none';
+      audio.replaceChildren(new Option(vi()?'Tắt tất cả':'Mute all','off'));
+      const enabled=sources.filter(key=>states.get(key).audioOn);
+      if(enabled.length>1)audio.add(new Option(vi()?'Nhiều nguồn':'Multiple sources','mixed'));
+      sources.forEach((key,i)=>audio.add(new Option(key||(vi()?'Chưa nhóm':'Ungrouped'),String(i))));
+      audio.value=enabled.length>1?'mixed':enabled.length?String(sources.indexOf(enabled[0])):'off';
+      audio.onchange=()=>{
+        if(editor.getGroupsMap()!==states){check();return;}
+        const chosen=audio.value==='off'?null:sources[Number(audio.value)];
+        for(const key of sources)if(key!==chosen)editor.setGroupAudio(key,false);
+        if(chosen!=null)editor.setGroupAudio(chosen,true);
+        check();
+      };
       let ready=0;
       for(const key of groups){
         const image=states.get(key)?.image;
@@ -84,6 +103,11 @@ export function mountReview(editor,ledManager,undo) {
         if(state==='ready'){
           ready++;
           row.textContent+=' · '+(image.videoWidth||image.naturalWidth||image.width)+' × '+(image.videoHeight||image.naturalHeight||image.height);
+          if(image instanceof HTMLVideoElement && Number.isFinite(image.duration)){
+            row.textContent+=' · '+image.currentTime.toFixed(2)+' / '+image.duration.toFixed(2)+' s';
+            if(image.paused && image.currentTime>=image.duration-.05) row.textContent+=vi()?' · Giữ hình':' · Hold';
+            if(states.get(key).audioOn)row.textContent+=' · Audio';
+          }
         }else row.className='attention';
         list.append(row);
       }

@@ -419,191 +419,8 @@ function openMapledMenu(groupName, anchorEl) {
 // video defines the global timeline; shorter videos pause at their last frame
 // once the timeline scrubs past their duration.
 
-class VideoSync {
-  constructor() {
-    this.videos = [];
-    this._listeners = []; // [el, evt, fn] entries
-    this._dom = {
-      ctrls: $('#video-controls'),
-      play:  $('#vid-play'),
-      seek:  $('#vid-seek'),
-      time:  $('#vid-time'),
-      live:  $('#vid-live'),
-    };
-    this._dom.play.addEventListener('click', () => this.toggle());
-    this._dom.seek.addEventListener('input', () => {
-      const D = this.duration();
-      this.seek((+this._dom.seek.value / 1000) * D);
-    });
-    this._tick = this._tick.bind(this);
-    this._raf = 0;
-  }
-
-  refresh() {
-    // Collect every group's video element (deduplicated).
-    const seen = new Set();
-    const vs = [];
-    for (const [, g] of editor.groupsWithState()) {
-      if (g.image instanceof HTMLVideoElement && !seen.has(g.image)) {
-        seen.add(g.image);
-        vs.push(g.image);
-      }
-    }
-    if (vs.length && vs.length === this.videos.length && vs.every((v, i) => this.videos[i] === v)) {
-      this._renderControls();
-      if (this.isPlaying() && this._timeline().length) this._startTick();
-      return;
-    }
-    this._cleanupListeners();
-    this.videos = vs;
-
-    if (!this.videos.length) {
-      this._dom.ctrls.classList.add('hidden');
-      this._stopTick();
-      return;
-    }
-    this._dom.ctrls.classList.remove('hidden');
-
-    // Wire per-video listeners so the play/pause icon and seek bar reflect state.
-    for (const v of this.videos) {
-      const onState = () => this._renderControls();
-      v.addEventListener('play',     onState); this._listeners.push([v, 'play', onState]);
-      v.addEventListener('pause',    onState); this._listeners.push([v, 'pause', onState]);
-      v.addEventListener('ended',    onState); this._listeners.push([v, 'ended', onState]);
-      v.addEventListener('seeked',   onState); this._listeners.push([v, 'seeked', onState]);
-    }
-    this._renderControls();
-    if (this.isPlaying() && this._timeline().length) this._startTick();
-  }
-
-  // Live streams (camera / screen / endless URL) have no seekable timeline, so
-  // they're driven separately from finite "timeline" videos.
-  _timeline() { return this.videos.filter(v => !v._isLive); }
-  _live() { return this.videos.filter(v => v._isLive); }
-
-  duration() {
-    let max = 0;
-    for (const v of this._timeline()) {
-      const d = isFinite(v.duration) ? v.duration : 0;
-      if (d > max) max = d;
-    }
-    return max;
-  }
-
-  // Time used as the global timeline cursor.
-  currentTime() {
-    // Use the longest unfinished video as the master clock; fall back to max.
-    let master = null, maxD = -Infinity;
-    for (const v of this._timeline()) {
-      const d = isFinite(v.duration) ? v.duration : 0;
-      if (d > maxD) { maxD = d; master = v; }
-    }
-    return master ? master.currentTime : 0;
-  }
-
-  isPlaying() {
-    return this.videos.some(v => !v.paused && !v.ended);
-  }
-
-  play() {
-    if (!this.videos.length) return;
-    const timeline = this._timeline();
-    // If every timeline video has reached its end, rewind to 0 before playing.
-    const allEnded = timeline.length > 0 &&
-      timeline.every(v => v.ended || v.currentTime >= (v.duration || 0) - 0.05);
-    if (allEnded) this.seek(0);
-    const t = this.currentTime();
-    for (const v of timeline) {
-      if (t >= v.duration - 0.05) {
-        try { v.pause(); } catch {}
-        continue;
-      }
-      v.play().catch(() => {});
-    }
-    for (const v of this._live()) v.play().catch(() => {});
-    if (timeline.length) this._startTick();
-  }
-
-  pause() {
-    for (const v of this.videos) { try { v.pause(); } catch {} }
-    this._stopTick();
-  }
-
-  toggle() {
-    if (this.isPlaying()) this.pause();
-    else this.play();
-  }
-
-  seek(time) {
-    const D = this.duration();
-    const T = Math.max(0, Math.min(D, time));
-    for (const v of this._timeline()) {
-      if (T <= v.duration) {
-        v.currentTime = T;
-      } else {
-        try { v.pause(); } catch {}
-        v.currentTime = Math.max(0, v.duration - 0.01);
-      }
-    }
-    this._renderControls();
-  }
-
-  _renderControls() {
-    const hasTimeline = this._timeline().length > 0;
-    const hasLive = this._live().length > 0;
-    const D = this.duration();
-    const t = this.currentTime();
-    this._dom.play.textContent = this.isPlaying() ? '⏸' : '▶';
-    // Seek bar + clock only make sense for finite videos; a live feed shows
-    // a LIVE badge instead (play/pause still freezes/resumes the frame).
-    this._dom.seek.classList.toggle('hidden', !hasTimeline);
-    this._dom.time.classList.toggle('hidden', !hasTimeline);
-    if (hasTimeline) {
-      this._dom.time.textContent = `${formatTime(t)} / ${formatTime(D)}`;
-      this._dom.seek.value = D > 0 ? String(Math.round((t / D) * 1000)) : '0';
-    }
-    this._dom.live?.classList.toggle('hidden', !hasLive);
-  }
-
-  // Auto-pause shorter videos as the longest plays past their length, and loop
-  // the whole timeline back to 0 once the longest video reaches its end.
-  _tick() {
-    if (!this.isPlaying()) { this._raf = 0; return; }
-    const timeline = this._timeline();
-    const D = this.duration();
-    const t = this.currentTime();
-    if (timeline.length && D > 0 && t >= D - 0.05) {
-      // Loop: rewind every timeline video and keep playing.
-      this.seek(0);
-      for (const v of timeline) v.play().catch(() => {});
-    } else {
-      for (const v of timeline) {
-        if (t >= v.duration - 0.05 && !v.paused) {
-          try { v.pause(); } catch {}
-          v.currentTime = Math.max(0, v.duration - 0.01);
-        }
-      }
-    }
-    this._renderControls();
-    this._raf = requestAnimationFrame(this._tick);
-  }
-
-  _startTick() {
-    if (this._raf) return;
-    this._raf = requestAnimationFrame(this._tick);
-  }
-  _stopTick() {
-    if (this._raf) cancelAnimationFrame(this._raf);
-    this._raf = 0;
-  }
-
-  _cleanupListeners() {
-    for (const [el, evt, fn] of this._listeners) el.removeEventListener(evt, fn);
-    this._listeners = [];
-  }
-}
-
-const videoSync = new VideoSync();
+import {VideoSync} from './videoSync.mjs';
+const videoSync = new VideoSync(editor,$,formatTime);
 
 // Scene system: each scene stores the per-group media map. Switching scenes
 // swaps the editor's media, so refresh the video sync and the 3D overlay.
@@ -1201,7 +1018,7 @@ function enterViewerMode() {
 
 // Start auto-save. If the URL points at a published project (/<slug>), load it;
 // otherwise offer to restore the previous local session.
-const sample09=location.hostname==='stage-preview.felic.studio' && location.pathname==='/' && location.search==='?sample=two-led';
+const sample09=location.hostname==='stage-preview.felic.studio' && location.pathname==='/' && ['?sample=two-led','?sample=sync'].includes(location.search);
 if(!sample09) sections.startAutoSave();
 const _slug = location.pathname.replace(/^\/+|\/+$/g, '');
 if (_slug && /^[a-z0-9][a-z0-9-]{0,62}$/.test(_slug)) {
@@ -1216,7 +1033,7 @@ if (_slug && /^[a-z0-9][a-z0-9-]{0,62}$/.test(_slug)) {
   if(sample09){
     document.title='[DEV SAMPLE] Two LEDs';
     showLoading('Demo · 2 LED');
-    import('./sample09.js').then(m=>m.openSample(sections))
+    import('./sample09.js?r=10').then(m=>m.openSample(sections,location.search==='?sample=sync'))
       .then(()=>toast('Demo · Auto-save off','success'))
       .catch(e=>toast(e.message,'error')).finally(hideLoading);
   }else sections.maybeOfferRestore();
@@ -1225,5 +1042,5 @@ if (_slug && /^[a-z0-9][a-z0-9-]{0,62}$/.test(_slug)) {
 // Expose for debugging and for the UI's internal handlers (lock toggle uses it).
 window.__app = { ledManager, viewer, editor, ui, undo, sections, scenes, importMapledForGroup, openMapledMenu, utils: { toast } };
 
-import { mountReview } from './review.mjs';
+import { mountReview } from './review.mjs?r=10';
 if (!document.body.classList.contains('viewer-mode')) mountReview(editor,ledManager,undo);
