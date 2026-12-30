@@ -76,3 +76,73 @@ test('pause reaches last frame from the penultimate frame',()=>{
  s.pause();assert.equal(b.currentTime,2.99);
  b.currentTime=3;s.pause();assert.equal(b.currentTime,3);
 });
+
+function instrumentControls() {
+  const nodes = {};
+  const writes = {text:0, value:0, toggle:0};
+  const controls = id => {
+    let value = '', text = '';
+    return nodes[id] = {
+      classList: {
+        add() {}, remove() {},
+        toggle(name, hidden) { this[name] = hidden; writes.toggle++; }
+      },
+      addEventListener() {},
+      set textContent(v) { text = v; writes.text++; },
+      get textContent() { return text; },
+      set value(v) { value = String(v); writes.value++; },
+      get value() { return value; }
+    };
+  };
+  const videos = [new Clip(100)];
+  const s = new VideoSync({groupsWithState:()=>videos.map((image,i)=>[i,{image}])},
+    controls, t=>String(Math.floor(t)));
+  s.refresh();
+  return {s, videos, nodes, writes};
+}
+
+test('steady playback writes only changed transport fields', () => {
+  const {s, videos:[a], nodes, writes} = instrumentControls();
+  s.play();
+  s._tick();
+  assert.equal(nodes['#vid-play'].textContent,'⏸');
+  const before = {...writes};
+  for (let frame=1; frame<=600; frame++) {
+    a.currentTime = frame / 60;
+    s._tick();
+  }
+  assert.equal(nodes['#vid-time'].textContent,'10 / 100');
+  assert.equal(nodes['#vid-seek'].value,'100');
+  assert.equal(writes.text-before.text,10);
+  assert.equal(writes.value-before.value,100);
+  assert.equal(writes.toggle-before.toggle,0);
+  s.pause();
+  assert.equal(nodes['#vid-play'].textContent,'▶');
+  nodes['#vid-seek'].value = '500';
+  s.refresh();
+  assert.equal(nodes['#vid-seek'].value,'100');
+});
+
+test('transport tracks finite, mixed, live and unknown-duration groups', () => {
+  const {s, videos, nodes} = instrumentControls();
+  const check = (timeline, live) => {
+    assert.equal(nodes['#vid-time'].classList.hidden,!timeline);
+    assert.equal(nodes['#vid-seek'].classList.hidden,!timeline);
+    assert.equal(nodes['#vid-live'].classList.hidden,!live);
+  };
+  check(true,false);
+  const stream = new Clip(Infinity);
+  stream._isLive = true;
+  videos.push(stream);
+  s.refresh(); check(true,true);
+  videos.shift();
+  s.refresh(); check(false,true);
+  videos[0] = new Clip(NaN);
+  s.refresh(); check(true,false);
+  assert.equal(nodes['#vid-time'].textContent,'0 / 0');
+  assert.equal(nodes['#vid-seek'].value,'0');
+  videos[0].duration = 5;
+  s.seek(2);
+  assert.equal(nodes['#vid-time'].textContent,'2 / 5');
+  assert.equal(nodes['#vid-seek'].value,'400');
+});

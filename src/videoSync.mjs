@@ -196,20 +196,35 @@ export class VideoSync {
   }
 
   _renderControls() {
-    const hasTimeline = this._timeline().length > 0;
-    const hasLive = this._live().length > 0;
-    const D = this.duration();
-    const t = this.currentTime();
-    this._dom.play.textContent = this.isPlaying() ? '⏸' : '▶';
-    // Seek bar + clock only make sense for finite videos; a live feed shows
-    // a LIVE badge instead (play/pause still freezes/resumes the frame).
-    this._dom.seek.classList.toggle('hidden', !hasTimeline);
-    this._dom.time.classList.toggle('hidden', !hasTimeline);
-    if (hasTimeline) {
-      this._dom.time.textContent = `${this.formatTime(t)} / ${this.formatTime(D)}`;
-      this._dom.seek.value = D > 0 ? String(Math.round((t / D) * 1000)) : '0';
+    const master = this._master();
+    const D = master ? master.duration : 0;
+    const t = master?.currentTime || 0;
+    const hasTimeline = !!master || this.videos.some(v => !v._isLive);
+    const hasLive = this.videos.some(v => v._isLive);
+
+    this._controlVisibility ??= { hasTimeline: null, hasLive: null };
+    const visibility = this._controlVisibility;
+
+    const playText = this.isPlaying() ? '⏸' : '▶';
+    if (playText !== this._dom.play.textContent) this._dom.play.textContent = playText;
+
+    if (hasTimeline !== visibility.hasTimeline) {
+      this._dom.seek.classList.toggle('hidden', !hasTimeline);
+      this._dom.time.classList.toggle('hidden', !hasTimeline);
+      visibility.hasTimeline = hasTimeline;
     }
-    this._dom.live?.classList.toggle('hidden', !hasLive);
+
+    if (hasTimeline) {
+      const timeText = `${this.formatTime(t)} / ${this.formatTime(D)}`;
+      if (timeText !== this._dom.time.textContent) this._dom.time.textContent = timeText;
+      const seekVal = D > 0 ? String(Math.round((t / D) * 1000)) : '0';
+      if (seekVal !== this._dom.seek.value) this._dom.seek.value = seekVal;
+    }
+
+    if (this._dom.live && hasLive !== visibility.hasLive) {
+      this._dom.live.classList.toggle('hidden', !hasLive);
+      visibility.hasLive = hasLive;
+    }
   }
 
   _tick(){
@@ -248,4 +263,3 @@ export class VideoSync {
     this._listeners = [];
   }
 }
-
