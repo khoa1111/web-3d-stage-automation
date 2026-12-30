@@ -332,7 +332,7 @@ export class Editor2D extends EventTarget {
   // streamInfo = { url, kind } for re-attachable live sources (a stream URL or a
   // WebRTC/WHEP endpoint). Persisted in the project so a shared link reconnects
   // the live feed. Local files (sourceFile) and capture devices have none.
-  setMapledImage(src, sourceFile = null, streamInfo = null) {
+  setMapledImage(src, sourceFile = null, streamInfo = null, preserveLayout = false) {
     const key = this._activeKey();
     const g = this._ensureGroup(key);
 
@@ -353,7 +353,7 @@ export class Editor2D extends EventTarget {
     else if (streamInfo) g._sourceFile = null;
     g._streamUrl = streamInfo?.url || null;
     g._streamKind = streamInfo?.kind || null;
-    if (src) {
+    if (src && !preserveLayout) {
       g.x = 60; g.y = 60; g.scale = 1;
     }
     if (src instanceof HTMLVideoElement) {

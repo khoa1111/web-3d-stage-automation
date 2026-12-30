@@ -3,16 +3,17 @@
 // Save: opens a dialog with a name input + mode selector
 //   * Light          → only LED layout + view state.    Tiny .fsp file.
 //   * With assets    → also embeds the 3D model file and every group's
-//                      mapled image/video as base64.    Self-contained .fsp.
+//                      mapled image/video as base64 or raw bytes.    Self-contained .fsp.
 // Open: file picker. If the .fsp embedded a model, it loads automatically.
 //       Otherwise, if the loaded scene's mesh UUIDs don't match the saved
 //       LEDs, a small dialog asks the user to pick the original 3D model
 //       file before applying the LED layout.
 // Autosave: localStorage, used by maybeOfferRestore() (light only).
 //
-// File extension is .fsp (still JSON internally; "format":"fsp" header).
+// File extension is .fsp (JSON or FSPB0001 for large local projects).
 
 import { _serializeLed } from './undoStack.js';
+import {pack,unpack,bundleThreshold} from './fspBundle.mjs';
 import { downloadJSON, readFileAsText, readFileAsDataURL, toast } from './utils.js';
 import { t } from './i18n.js';
 
@@ -85,6 +86,15 @@ export class SectionsManager {
         </div>
       </form>`;
 
+    const bytes = [...this._eachSceneMediaFile()].reduce((n,row)=>n+row[3].size,this._hooks.getModelFile?.()?.size || 0);
+    if (bytes >= bundleThreshold) {
+      const note = document.createElement('small');
+      note.style.display = 'block';
+      note.textContent = document.documentElement.lang === 'en'
+        ? 'Large asset bundle · Requires StagePreview DEV R14 or newer to reopen.'
+        : 'Gói dữ liệu lớn · Cần StagePreview DEV R14 trở lên để mở lại.';
+      dlg.querySelector('input[value="assets"]').parentElement.querySelector('span').append(note);
+    }
     const ok = dlg.querySelector('#dlg-save-ok');
     const cancel = dlg.querySelector('#dlg-save-cancel');
     cancel.addEventListener('click', () => dlg.close());
@@ -113,11 +123,22 @@ export class SectionsManager {
     );
   }
 
-  async _saveAsFile(name, mode) {
+  async _filePayload(name, mode) {
     const snap = this._capture(name);
-    if (mode === 'assets') {
-      snap.assets = await this._gatherAssets();
-    }
+    if (mode !== 'assets') return snap;
+    const model = this._hooks.getModelFile?.();
+    const media = [...this._eachSceneMediaFile()];
+    const total = media.reduce((n,row)=>n+row[3].size,model?.size || 0);
+    const large = total >= bundleThreshold;
+    const asset = async f => ({name:f.name,type:f.type || '',data:large ? f : await readFileAsDataURL(f)});
+    const assets = {model:model ? await asset(model) : null,media:{}};
+    for (const [i,[scene,,group,file]] of media.entries())
+      assets.media['m'+i] = {scene,group,...await asset(file)};
+    return large ? pack(snap,assets) : {...snap,assets};
+  }
+
+  async _saveAsFile(name, mode) {
+    const snap = await this._filePayload(name,mode);
     const safeName = name.replace(/[^\w\d\-_. ]+/g, '_');
     const file = `${safeName}.fsp`;
     downloadJSON(snap, file);
@@ -713,36 +734,6 @@ export class SectionsManager {
     return `saved-${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
   }
 
-  async _gatherAssets() {
-    const out = { model: null, media: {} };
-
-    // Embed the 3D model file if we have a reference to it.
-    const modelFile = this._hooks.getModelFile?.();
-    if (modelFile) {
-      out.model = {
-        name: modelFile.name,
-        type: modelFile.type || '',
-        data: await readFileAsDataURL(modelFile),
-      };
-    }
-
-    // Embed each scene's per-group mapled file. Keyed by a unique id; the scene
-    // index + group name travel inside the value so restore knows where to put
-    // it. The same media reused across scenes is embedded once per scene (the
-    // File objects differ per scene's element).
-    let i = 0;
-    for (const [si, , groupName, f] of this._eachSceneMediaFile()) {
-      try {
-        out.media[`m${i++}`] = {
-          scene: si, group: groupName,
-          name: f.name, type: f.type || '',
-          data: await readFileAsDataURL(f),
-        };
-      } catch {}
-    }
-    return out;
-  }
-
   // Yield [sceneIndex, scene, groupName, sourceFile] for every group across all
   // scenes that has an embeddable local file. Falls back to the live editor map
   // if no SceneManager is wired.
@@ -767,8 +758,7 @@ export class SectionsManager {
   async _handleFile(file) {
     if (!file) return;
     try {
-      const text = await readFileAsText(file);
-      const snap = JSON.parse(text);
+      const snap = await unpack(file) ?? JSON.parse(await readFileAsText(file));
       if (!snap?.leds) { toast(t('toast.invalidProject'), 'error'); return; }
       await this._applyWithModel(snap, file.name);
     } catch (e) {
@@ -831,6 +821,7 @@ export class SectionsManager {
   // which previously left the viewport empty. Backing off and retrying makes the
   // reload reliable. Returns the ok Response, or null if it never became ready.
   async _fetchAssetWithRetry(url, attempts = 5) {
+    if (url instanceof Blob) return {blob:async()=>url};
     if (typeof url === 'string' && url.startsWith('data:')) {
       try { const r = await fetch(url); if (r.ok) return r; } catch {}
       return null;

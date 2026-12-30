@@ -33,7 +33,7 @@ const undo = new UndoStack(ledManager, editor, { max: 5 });
 const sections = new SectionsManager(ledManager, viewer, editor, undo, {
   getModelFile: () => _currentModelFile,
   loadModelFromFile: (file) => handle3DFile(file, true),
-  loadMapledFromFile: (file) => loadMapledFile(file),
+  loadMapledFromFile: (file) => loadMapledFile(file,true),
   loadMapledFromUrl: (groupName, url, kind) => loadMapledFromUrl(groupName, url, kind),
   getScenes: () => scenes, // SceneManager (declared below); read at save/load time
 });
@@ -156,7 +156,7 @@ function importMapledForGroup(groupName) {
   input.click();
 }
 
-async function loadMapledFile(file) {
+async function loadMapledFile(file, restoring = false) {
   if (file.type.startsWith('video/') || /\.(mp4|webm|mov|m4v|ogv)$/i.test(file.name)) {
     const url = URL.createObjectURL(file);
     _mapledObjectUrls.push(url);
@@ -170,8 +170,8 @@ async function loadMapledFile(file) {
       video.addEventListener('loadeddata', res, { once: true });
       video.addEventListener('error', () => rej(new Error('Could not read video')), { once: true });
     });
-    editor.setMapledImage(video, file);
-    editor.autoFitMapled();
+    editor.setMapledImage(video, file, null, restoring);
+    if (!restoring) editor.autoFitMapled();
     videoSync.refresh();
     videoSync.play();
     if (!_viewerMode) setMode('2d');
@@ -185,8 +185,8 @@ async function loadMapledFile(file) {
         img.onerror = () => rej(new Error('Could not read image'));
         img.src = url;
       });
-      editor.setMapledImage(img, file);
-      editor.autoFitMapled();
+      editor.setMapledImage(img, file, null, restoring);
+      if (!restoring) editor.autoFitMapled();
       videoSync.refresh();
       if (!_viewerMode) setMode('2d');
       toast(t('toast.imageLoaded', { w: img.naturalWidth, h: img.naturalHeight }), 'success');
