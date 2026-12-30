@@ -60,8 +60,8 @@ export class Editor2D extends EventTarget {
     this.masterVolume = 1;
 
     this._video = null;
-    this._rafHandle = 0;
-    this._rvfcHandle = 0; // requestVideoFrameCallback id (smooth video redraw)
+    this._videoBound = null;
+    this._cancelFrame = null;
 
     // Tools / render modes.
     this._tool = 'select';            // 'select' | 'pan' | 'mapled'
@@ -200,6 +200,7 @@ export class Editor2D extends EventTarget {
   // swaps whole maps in/out to change scenes.
   getGroupsMap() { return this._groups; }
   setGroupsMap(map) {
+    this._unbindVideoListeners();
     // Pause EVERY video in the outgoing scene (not just the active group's) so
     // off-screen scenes stop decoding/uploading frames after a swap.
     for (const [, g] of this._groups) {
@@ -207,10 +208,8 @@ export class Editor2D extends EventTarget {
         try { g.image.pause(); } catch {}
       }
     }
-    this._stopVideoLoop();
     this._groups = map instanceof Map ? map : new Map();
-    const cur = this._currentMapled();
-    this._video = (cur?.image instanceof HTMLVideoElement) ? cur.image : null;
+    this._bindVideoListeners(this.getVideo());
     this._applyAllAudio(); // re-assert master + per-group audio on the new scene
     this.render();
     this.dispatchEvent(new CustomEvent('mapled-changed', { detail: { group: this._activeKey() } }));
@@ -242,6 +241,7 @@ export class Editor2D extends EventTarget {
   forgetGroup(name) {
     const g = this._groups.get(name);
     if (!g) return;
+    if (name === this.activeGroup) this._unbindVideoListeners();
     if (g.image instanceof HTMLVideoElement) {
       try { g.image.pause(); } catch {}
       stopLiveStream(g.image);
@@ -293,17 +293,9 @@ export class Editor2D extends EventTarget {
     const v = (name == null) ? '' : String(name);
     if (v === this.activeGroup) return;
 
-    const prev = this._currentMapled();
-    if (prev?.image instanceof HTMLVideoElement && !prev.image.paused) {
-      try { prev.image.pause(); } catch {}
-    }
-    this._stopVideoLoop();
-
+    // VideoSync owns transport across groups. Only change the 2D display.
     this.activeGroup = v;
-
-    const cur = this._currentMapled();
-    this._video = (cur?.image instanceof HTMLVideoElement) ? cur.image : null;
-    if (this._video && !this._video.paused) this._startVideoLoop();
+    this._bindVideoListeners(this.getVideo());
 
     this.render();
     this.dispatchEvent(new CustomEvent('group-changed', { detail: v }));
@@ -336,14 +328,10 @@ export class Editor2D extends EventTarget {
     const key = this._activeKey();
     const g = this._ensureGroup(key);
 
-    this._stopVideoLoop();
+    this._unbindVideoListeners();
     if (g.image instanceof HTMLVideoElement && g.image !== src) {
       try { g.image.pause(); } catch {}
       stopLiveStream(g.image);
-    }
-    if (this._video && this._video !== src) {
-      try { this._video.pause(); } catch {}
-      this._video = null;
     }
 
     g.image = src;
@@ -357,15 +345,11 @@ export class Editor2D extends EventTarget {
       g.x = 60; g.y = 60; g.scale = 1;
     }
     if (src instanceof HTMLVideoElement) {
-      this._video = src;
       // Respect the group's audio flag (default muted) + master audio on the
       // freshly-assigned video.
       src.muted = !(this.masterAudioOn && g.audioOn);
       src.volume = this.masterVolume;
-      src.addEventListener('play', () => this._startVideoLoop());
-      src.addEventListener('pause', () => { this._stopVideoLoop(); this.render(); });
-      src.addEventListener('ended', () => { this._stopVideoLoop(); this.render(); });
-      if (!src.paused) this._startVideoLoop();
+      this._bindVideoListeners(src);
     }
     this.render();
     this._emitMapledChanged();
@@ -1077,47 +1061,66 @@ export class Editor2D extends EventTarget {
   // VideoTexture that updates itself on the 3D render loop, so we must NOT fire
   // mapled-changed every frame (that would rebuild the overlay mask + placement
   // on every tick).
-  _startVideoLoop() {
-    if (this._rafHandle || this._rvfcHandle) return;
-    const v = this._video;
+  _bindVideoListeners(v) {
+    this._unbindVideoListeners();
     if (!v) return;
+    this._video = v;
+    const play = () => {
+      if (this._video === v && !v.paused && !v.ended) this._startVideoLoop();
+    };
+    const stop = () => {
+      // A queued pause/ended can arrive after the next loop has started.
+      if (this._video !== v || (!v.paused && !v.ended)) return;
+      this._stopVideoLoop();
+      this.render(true);
+    };
+    const seeked = () => {
+      if (this._video === v && v.paused) this.render(true);
+    };
+    this._videoBound = { play, pause: stop, ended: stop, seeked };
+    for (const [event, fn] of Object.entries(this._videoBound)) v.addEventListener(event, fn);
+    play();
+  }
 
-    // Prefer requestVideoFrameCallback: it fires exactly once per decoded video
-    // frame, matching the source's true cadence (no duplicate or dropped
-    // frames). This makes 2D playback as smooth as the GPU VideoTexture used in
-    // the 3D view, and only redraws when a new frame is actually available.
-    if (typeof v.requestVideoFrameCallback === 'function') {
-      const onFrame = () => {
-        const cur = this._video;
-        if (!cur || cur.paused || cur.ended || typeof cur.requestVideoFrameCallback !== 'function') {
-          this._rvfcHandle = 0;
-          return;
-        }
-        this.render(true); // reuse cached static layers; only the video changes
-        this._rvfcHandle = cur.requestVideoFrameCallback(onFrame);
-      };
-      this._rvfcHandle = v.requestVideoFrameCallback(onFrame);
-      return;
-    }
+  _unbindVideoListeners() {
+    this._stopVideoLoop();
+    if (!this._video) return;
+    for (const [event, fn] of Object.entries(this._videoBound)) this._video.removeEventListener(event, fn);
+    this._videoBound = null;
+    this._video = null;
+  }
 
-    // Fallback: rAF (redraws at the display rate).
+  _startVideoLoop() {
+    const v = this._video;
+    if (!v || this._cancelFrame) return;
+    const decoded = typeof v.requestVideoFrameCallback === 'function' &&
+                    typeof v.cancelVideoFrameCallback === 'function';
+    let id;
+    const cancel = () => {
+      if (decoded) v.cancelVideoFrameCallback(id);
+      else cancelAnimationFrame(id);
+    };
+    const schedule = () => {
+      id = decoded ? v.requestVideoFrameCallback(tick) : requestAnimationFrame(tick);
+    };
     const tick = () => {
-      if (!this._video || this._video.paused || this._video.ended) {
-        this._rafHandle = 0;
+      // Check the subscription too, since A → B → A can reuse the same element.
+      if (this._cancelFrame !== cancel) return;
+      if (v.paused || v.ended) {
+        this._cancelFrame = null;
         return;
       }
-      this.render(true); // reuse cached static layers; only the video changes
-      this._rafHandle = requestAnimationFrame(tick);
+      this.render(true);
+      if (this._cancelFrame === cancel) schedule();
     };
-    this._rafHandle = requestAnimationFrame(tick);
+    this._cancelFrame = cancel;
+    schedule();
   }
+
   _stopVideoLoop() {
-    if (this._rafHandle) cancelAnimationFrame(this._rafHandle);
-    this._rafHandle = 0;
-    if (this._rvfcHandle && this._video && typeof this._video.cancelVideoFrameCallback === 'function') {
-      try { this._video.cancelVideoFrameCallback(this._rvfcHandle); } catch {}
-    }
-    this._rvfcHandle = 0;
+    const cancel = this._cancelFrame;
+    this._cancelFrame = null;
+    cancel?.();
   }
 
   _emitMapledChanged() {
