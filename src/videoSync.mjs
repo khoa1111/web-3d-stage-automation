@@ -154,9 +154,21 @@ export class VideoSync {
   }
 
   pause() {
-    this._running=false;
-    for(const v of this.videos)v.pause();
+    this._running = false;
     this._stopTick();
+    for (const v of this.videos) v.pause();
+
+    // Freeze the review frame against the paused master, not the last RAF.
+    const master = this._master();
+    const t = master?.currentTime;
+    if (master && !master.error && Number.isFinite(t) && t >= 0) {
+      for (const v of this._timeline()) {
+        if (v === master || v.error || !Number.isFinite(v.duration) || v.duration <= 0) continue;
+        const target = t >= v.duration ? Math.max(0, v.duration - 0.01) : t;
+        if (t >= v.duration ? v.currentTime >= target : Math.abs(target - v.currentTime) <= 0.040001) continue;
+        try { v.currentTime = target; } catch { /* Media detached while pausing. */ }
+      }
+    }
     this._renderControls();
   }
 

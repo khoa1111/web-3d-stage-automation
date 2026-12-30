@@ -49,3 +49,30 @@ test('aborted start does not block playback',async()=>{
  const {s,a}=setup();a.play=()=>Promise.reject({name:'AbortError'});
  s.play();await Promise.resolve();assert.ok(!s._blocked.has(a));
 });
+
+for(const drift of [-.09,.08,.04,.01]){
+ test('pause checkpoint drift '+drift,()=>{
+  const {s,a,b,live}=setup();s.play();a.currentTime=1;b.currentTime=1+drift;
+  s.pause();
+  assert.equal(a.currentTime,1);
+  assert.equal(b.currentTime,Math.abs(drift)>.04?1:1+drift);
+  assert.equal(live.currentTime,0);
+  assert.ok(a.paused&&b.paused&&live.paused&&!s._raf&&!s._running);
+ });
+}
+test('pause holds past-end and ignores unavailable followers',()=>{
+ const {s,a,b}=setup();s.play();a.currentTime=5;b.currentTime=1;s.pause();
+ assert.equal(b.currentTime,2.99);
+ b.error={code:3};a.currentTime=1;s.pause();assert.equal(b.currentTime,2.99);
+ delete b.error;b.duration=NaN;s.pause();assert.equal(b.currentTime,2.99);
+});
+test('seek refusal cannot prevent transport cleanup',()=>{
+ const {s,a,b}=setup();s.play();a.currentTime=1;
+ Object.defineProperty(b,'currentTime',{get:()=>0,set:()=>{throw Error('detached')}});
+ s.pause();assert.ok(!s._running&&!s._raf&&a.paused&&b.paused);
+});
+test('pause reaches last frame from the penultimate frame',()=>{
+ const {s,a,b}=setup();s.play();a.currentTime=4;b.currentTime=2.955;
+ s.pause();assert.equal(b.currentTime,2.99);
+ b.currentTime=3;s.pause();assert.equal(b.currentTime,3);
+});
