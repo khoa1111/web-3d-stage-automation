@@ -438,8 +438,15 @@ export class Editor2D extends EventTarget {
     const sz = this._mapledNaturalSize(cur.image);
     if (!sz.w || !sz.h) return false;
 
-    const sX = aw / sz.w;
-    const sY = ah / sz.h;
+    // Project the LED bounds onto the rotated source axes. Ignore tiny
+    // trig residuals at quarter turns so an exact fit stays pixel-aligned.
+    const angle = cur.rotation || 0;
+    const cos = Math.abs(Math.cos(angle));
+    const sin = Math.abs(Math.sin(angle));
+    const c = cos < 1e-12 ? 0 : cos;
+    const sAbs = sin < 1e-12 ? 0 : sin;
+    const sX = (aw * c + ah * sAbs) / sz.w;
+    const sY = (aw * sAbs + ah * c) / sz.h;
     const s = Math.max(sX, sY);
     const finalW = sz.w * s;
     const finalH = sz.h * s;

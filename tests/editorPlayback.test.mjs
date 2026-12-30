@@ -134,3 +134,49 @@ test('repeated selection keeps a single live redraw subscription', () => {
   assert.equal(a.pending.size+b.pending.size,0);
   assert.ok(!a.paused && !b.paused);
 });
+
+function fitWing(angle) {
+  const {e,a,b}=setup();
+  e.ledManager.list=()=>[
+    {group:'',map2d:{x:0,y:0,w:3840,h:1024,rotation:0}},
+    {group:'wing',map2d:{x:-400,y:30,w:320,h:640,rotation:0}},
+    {group:'wing',hidden:true,map2d:{x:-5000,y:0,w:30,h:30,rotation:0}},
+  ];
+  const first=e.mapled;
+  e.setActiveGroup('wing');
+  Object.assign(b,{videoWidth:1280,videoHeight:640});
+  e.rotateMapled(angle);
+  e.flipMapled('h');
+  e.setGroupAudio('wing',true);
+  e.setMasterVolume(.35);
+  assert.ok(e.autoFitMapled());
+  const fit=e.mapled;
+  assert.equal(e.getGroupsMap().get('wing').flipH,true);
+  e.setActiveGroup('');
+  assert.deepEqual(e.mapled,first);
+  assert.ok(a.muted && !b.muted && b.volume===.35);
+  return fit;
+}
+
+test('wing auto-fit respects quarter turns without changing other groups',()=>{
+  assert.equal(fitWing(0).scale,1);
+  for (const angle of [Math.PI/2,-Math.PI/2,3*Math.PI/2]) {
+    assert.deepEqual(fitWing(angle),{x:-560,y:190,scale:.5});
+  }
+});
+
+test('rotated wing covers all four corners with minimal uniform scale',()=>{
+  for(let degree=-180;degree<180;degree++) {
+    const angle=degree*Math.PI/180;
+    const {x,y,scale}=fitWing(angle);
+    const cx=x+640*scale, cy=y+320*scale;
+    assert.ok(Math.abs(cx+240)<1e-8 && Math.abs(cy-350)<1e-8);
+    let edge=0;
+    for(const dx of [-160,160]) for(const dy of [-320,320]) {
+      const u=dx*Math.cos(angle)+dy*Math.sin(angle);
+      const v=dy*Math.cos(angle)-dx*Math.sin(angle);
+      edge=Math.max(edge,Math.abs(u)/(640*scale),Math.abs(v)/(320*scale));
+    }
+    assert.ok(Math.abs(edge-1)<1e-9,'corner coverage at '+degree);
+  }
+});
