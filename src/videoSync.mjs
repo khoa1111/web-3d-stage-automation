@@ -111,11 +111,25 @@ export class VideoSync {
 
   currentTime(){return this._master()?.currentTime || 0;}
 
-  _start(v){
-    if(!v.paused||this._blocked.has(v))return;
-    v.play().catch(err=>{
-      if(err.name!=='AbortError')this._blocked.add(v);
+  _start(v) {
+    if (!v.paused || this._blocked.has(v)) return;
+    const attempt = this._blocked;
+    v.play().catch(err => {
+      if (err?.name === 'AbortError' || attempt !== this._blocked || !this.videos.includes(v) || (!v._isLive && !this._running)) return;
+      this._blocked.add(v);
+      if (this._running && this._master() === v) {
+        this._abortFollowers();
+      }
     });
+  }
+
+  _abortFollowers() {
+    this._running = false;
+    for (const v of this._timeline()) {
+      if (!v.paused) v.pause();
+    }
+    this._stopTick();
+    this._renderControls();
   }
 
   isPlaying() {

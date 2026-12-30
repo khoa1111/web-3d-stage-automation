@@ -26,3 +26,26 @@ test('paused end does not loop',()=>{const {s,a}=setup();s.play();s.pause();s.se
 test('drift correction throttled',()=>{const {s,a,b}=setup();s.play();a.currentTime=1;s._tick();assert.equal(b.currentTime,1);a.currentTime=2;s._tick();assert.equal(b.currentTime,1);});
 test('seeking, invalid clocks and ordinary jitter ignored',()=>{for(const args of [[1,3,0,false,true],[NaN,3,0],[0,Infinity,0],[1,3,.95,false,false]])assert.equal(followerAction(...args),'none');});
 test('shorter clip ending cannot restart master',()=>{const {s,a,b}=setup();s.play();a.currentTime=3;b.ended=b.paused=true;b.dispatchEvent(new Event('ended'));assert.equal(a.currentTime,3);});
+
+test('denied clock stops only finite followers and allows retry',async()=>{
+ const {s,a,b,live}=setup();
+ a.play=()=>Promise.reject({name:'NotAllowedError'});
+ s.play();await Promise.resolve();
+ assert.ok(b.paused && !live.paused && !s._running && !s._raf);
+ delete a.play;s.play();assert.ok(!a.paused && !b.paused);
+});
+test('old rejection cannot stop a new playback session',async()=>{
+ const {s,a,b}=setup();let reject;
+ a.play=()=>new Promise((_,fail)=>{reject=fail});
+ s.play();s.pause();delete a.play;s.play();
+ reject({name:'NotAllowedError'});await Promise.resolve();
+ assert.ok(s._running && !b.paused && !s._blocked.has(a));
+});
+test('follower refusal leaves master playing',async()=>{
+ const {s,a,b}=setup();b.play=()=>Promise.reject({name:'NotAllowedError'});
+ s.play();await Promise.resolve();assert.ok(s._running && !a.paused && s._blocked.has(b));
+});
+test('aborted start does not block playback',async()=>{
+ const {s,a}=setup();a.play=()=>Promise.reject({name:'AbortError'});
+ s.play();await Promise.resolve();assert.ok(!s._blocked.has(a));
+});
