@@ -6,6 +6,8 @@ import { MapledOverlay3D } from './mapledOverlay3d.js';
 
 import { renderPreview } from './renderPreview.mjs';
 
+import {followFrames} from './followFrames.mjs';
+
 export class Viewer3D extends EventTarget {
   constructor(container, ledManager) {
     super();
@@ -86,7 +88,7 @@ export class Viewer3D extends EventTarget {
     this._active = true;
     this._rafId = 0;
     this._needsRender = true;
-    this._videoTextures = new Set();
+    this._videoTextures = new Map();
     this._kickLoop();
 
     // OrbitControls fires 'change' on every camera tweak — request one frame.
@@ -108,21 +110,26 @@ export class Viewer3D extends EventTarget {
     // queued frame is rendered (see _loop()).
   }
 
-  // Track a video texture so the loop knows it must keep ticking while the
-  // video plays (Three.js VideoTexture only updates when sampled).
+  // Decoded frames, camera movement and edits independently wake the viewer.
   trackVideoTexture(tex) {
     if (!tex) return;
-    this._videoTextures.add(tex);
+    if (this._videoTextures.has(tex)) return;
+    const stop = followFrames(tex.image, () => {
+      if (this._active) this.requestRender();
+    });
+    this._videoTextures.set(tex,stop);
     this._needsRender = true;
     this._kickLoop();
   }
   untrackVideoTexture(tex) {
     if (!tex) return;
+    this._videoTextures.get(tex)?.();
     this._videoTextures.delete(tex);
   }
 
-  _hasPlayingVideo() {
-    for (const tex of this._videoTextures) {
+  _needsVideoPolling() {
+    for (const [tex,stop] of this._videoTextures) {
+      if (stop) continue;
       const v = tex?.image;
       if (v instanceof HTMLVideoElement && !v.paused && !v.ended) return true;
     }
@@ -694,7 +701,7 @@ export class Viewer3D extends EventTarget {
     // is still moving (active drag or residual momentum).
     const controlsMoving = this.controls.update();
 
-    const playing = this._hasPlayingVideo();
+    const playing = this._needsVideoPolling();
     if (this._needsRender || controlsMoving || playing) {
       this._needsRender = false;
       const now = performance.now();
