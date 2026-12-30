@@ -18,7 +18,7 @@ export function mediaStatus(image) {
   return 'loading';
 }
 
-export function mountReview(editor,ledManager,undo) {
+export function mountReview(editor,ledManager,undo,viewer) {
   const bar=document.querySelector('.statusbar');
   const controls=document.getElementById('video-controls');
   const dock=document.createElement('div');
@@ -45,6 +45,13 @@ export function mountReview(editor,ledManager,undo) {
   });
   const anchor=document.createComment('compact transport');
   controls.before(anchor);
+  const isolate=button(vi()?'Chỉ LED':'LED only',()=>viewer.setLedOnly(!viewer.ledOnly));
+  isolate.title=vi()?'Chỉ xem LED đã gán media trong 3D':'Show mapped LEDs only in 3D';
+  viewer.addEventListener('led-preview',({detail})=>{
+    isolate.hidden=!detail.available;
+    isolate.setAttribute('aria-pressed',String(detail.active));
+  });
+  viewer.setLedOnly(false);
   const timeline=button('Timeline',()=>{
     const expanded=!dock.contains(controls);
     if(expanded)dock.append(controls);else anchor.after(controls);

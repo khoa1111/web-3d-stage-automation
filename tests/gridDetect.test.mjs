@@ -18,3 +18,9 @@ test('one mesh per cell and one undo',()=>{const {manager,grids,rows,undo}=setup
 test('repeat detection skips other side',()=>{const {root,manager,grids,undo}=setup();addGrids(grids,0,128,manager,undo);assert.equal(findGrids(root,manager)[0].valid,false)});
 test('rejects invalid tile pitch',()=>{const {manager,grids,undo}=setup();for(const px of [0,Infinity,2.5,-1,9000])assert.equal(addGrids(grids,0,px,manager,undo),0);assert.equal(undo.total,0)});
 test('single mesh remains when choosing second',()=>{const {manager,rows,grids,undo}=setup(undefined,1);addGrids(grids,1,128,manager,undo);assert.equal(rows[0].id,'0-0')});
+for(const bottomUp of [false,true])test('number rows from '+(bottomUp?'bottom':'top'),()=>{
+ const {manager,rows,grids,undo}=setup(['LED_C1_R1','LED_C1_R3']);
+ addGrids(grids,0,128,manager,undo,bottomUp);
+ assert.deepEqual(rows.map(r=>r.map2d.y),bottomUp?[256,0]:[0,256]);
+ assert.equal(undo.total,1);
+});

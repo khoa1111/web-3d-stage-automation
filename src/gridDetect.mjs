@@ -59,7 +59,7 @@ export function findGrids(root,manager){
   });
 }
 
-export function addGrids(grids,layer,size,manager,undo){
+export function addGrids(grids,layer,size,manager,undo,bottomUp=false){
   if(![0,1].includes(layer)||!Number.isInteger(size)||size<1||size>8192)return 0;
   const chosen=grids.filter(g=>g.valid);
   if(!chosen.length)return 0;
@@ -76,7 +76,7 @@ export function addGrids(grids,layer,size,manager,undo){
           const led=manager.add(cell.meshes[Math.min(layer,grid.layers-1)]);
           led.group=grid.group;
           led.name=cell.name;
-          Object.assign(led.map2d,{x:(cell.col-1)*size,y:top+(cell.row-1)*size,w:size,h:size});
+          Object.assign(led.map2d,{x:(cell.col-1)*size,y:top+(bottomUp?grid.stats.rows-cell.row:cell.row-1)*size,w:size,h:size});
         }
         top+=grid.stats.rows*size+32;
       }
@@ -105,7 +105,7 @@ export function chooseGrids(root,manager,undo,legacy,applied){
     const li=document.createElement('li');
     li.style.overflowWrap='anywhere';
     li.textContent=g.group+' · '+g.parent+' · '+g.stats.cols+' × '+g.stats.rows+' · '+g.stats.count+
-      (g.valid?(g.stats.missing?' · '+g.stats.missing+t(' ô trống',' gaps'):''):t(' · bỏ qua, đã gán hoặc không rõ',' · skipped, assigned or ambiguous'));
+      (g.valid?(g.stats.missing?' · '+g.stats.missing+t(' ô trống',' gaps'):''):g.stats.duplicates?' · '+g.stats.duplicates+t(' tọa độ trùng, bỏ qua',' repeated coordinates, skipped'):t(' · bỏ qua, đã gán hoặc không rõ',' · skipped, assigned or ambiguous'));
     el('ol').append(li);
   }
   const [px,side]=d.querySelectorAll('span');
@@ -116,6 +116,10 @@ export function chooseGrids(root,manager,undo,legacy,applied){
   select.add(new Option(t('Thứ nhất','First'),'0'));
   select.add(new Option(t('Thứ hai','Second'),'1'));
   if(!paired){select.value='0';select.parentElement.style.display='none'}
+  const label=document.createElement('label'),reverse=document.createElement('input');
+  reverse.type='checkbox';
+  label.append(reverse,t('Hàng 1 ở dưới cùng','Row 1 at bottom'));
+  el('[role=status]').before(label);
   const [cancel,all,apply]=d.querySelectorAll('button');
   cancel.textContent=t('Hủy','Cancel');all.textContent=t('Quét rộng','Broad scan');apply.textContent=t('Thêm lưới','Add grids');
   const status=el('[role=status]');
@@ -127,7 +131,7 @@ export function chooseGrids(root,manager,undo,legacy,applied){
   cancel.onclick=()=>d.close();
   all.onclick=()=>{d.close();legacy()};
   apply.onclick=()=>{
-    const added=addGrids(grids,Number(select.value),Number(input.value),manager,undo);
+    const added=addGrids(grids,Number(select.value),Number(input.value),manager,undo,reverse.checked);
     if(added){d.close();applied(added)}
     else status.textContent=t('Không thể thêm. Kiểm tra lại lựa chọn.','No changes. Review the selection.');
   };

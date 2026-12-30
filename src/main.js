@@ -530,7 +530,7 @@ $('#cam-top').addEventListener('click', () => viewer.setCameraPreset('top'));
 $('#cam-left').addEventListener('click', () => viewer.setCameraPreset('left'));
 $('#cam-right').addEventListener('click', () => viewer.setCameraPreset('right'));
 $('#cam-iso').addEventListener('click', () => viewer.setCameraPreset('iso'));
-$('#cam-fit').addEventListener('click', () => viewer.modelRoot && viewer.fitToObject(viewer.modelRoot));
+$('#cam-fit').addEventListener('click', () => viewer.modelRoot && viewer.fitToObject(viewer.ledOnly ? viewer.mapledOverlay.group : viewer.modelRoot));
 
 const gridBtn = $('#toggle-grid');
 gridBtn.addEventListener('click', () => {
@@ -1057,5 +1057,5 @@ if (_slug && /^[a-z0-9][a-z0-9-]{0,62}$/.test(_slug)) {
 // Expose for debugging and for the UI's internal handlers (lock toggle uses it).
 window.__app = { ledManager, viewer, editor, ui, undo, sections, scenes, importMapledForGroup, openMapledMenu, utils: { toast } };
 
-import { mountReview } from './review.mjs?r=10';
-if (!document.body.classList.contains('viewer-mode')) mountReview(editor,ledManager,undo);
+import { mountReview } from './review.mjs?r=13';
+if (!document.body.classList.contains('viewer-mode')) mountReview(editor,ledManager,undo,viewer);

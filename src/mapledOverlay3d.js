@@ -135,6 +135,7 @@ export class MapledOverlay3D {
   // changes; overlay planes don't cast shadows, so repositioning them (a mapled
   // drag/scale) must NOT trigger the expensive shadow pass.
   _afterVisibilityUpdate() {
+    this.viewer?.setLedOnly?.(this.viewer.ledOnly);
     let castersChanged = this._hiddenMeshes.size !== this._prevHidden.size;
     if (!castersChanged) {
       for (const m of this._hiddenMeshes) {

@@ -4,6 +4,8 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { MapledOverlay3D } from './mapledOverlay3d.js';
 
+import { renderPreview } from './renderPreview.mjs';
+
 export class Viewer3D extends EventTarget {
   constructor(container, ledManager) {
     super();
@@ -303,7 +305,18 @@ export class Viewer3D extends EventTarget {
     this.requestRender();
   }
 
+  setLedOnly(on) {
+    const available = !!this.mapledOverlay?.group.children.length;
+    const next = !!on && available;
+    if (this.ledOnly !== next) {
+      this.ledOnly = next;
+      this.invalidateShadows();
+    }
+    this.dispatchEvent(new CustomEvent('led-preview', {detail: {available, active: next}}));
+  }
+
   setModel(root) {
+    this.setLedOnly(false);
     if (this.modelRoot) {
       this.scene.remove(this.modelRoot);
       this.modelRoot.traverse((o) => {
@@ -355,7 +368,10 @@ export class Viewer3D extends EventTarget {
 
     const maxDim = Math.max(size.x, size.y, size.z);
     const fov = this.camera.fov * (Math.PI / 180);
-    const distance = (maxDim / 2 / Math.tan(fov / 2)) * paddingFactor;
+    // Keep the complete LED group inside the narrower field of view in portrait.
+    const distance = obj === this.mapledOverlay?.group
+      ? size.length() * 0.5 * paddingFactor / Math.sin(Math.atan(Math.tan(fov/2) * Math.min(1,this.camera.aspect)))
+      : (maxDim / 2 / Math.tan(fov / 2)) * paddingFactor;
 
     const dir = new THREE.Vector3(1, 0.7, 1.1).normalize();
     this.camera.position.copy(center.clone().add(dir.multiplyScalar(distance)));
@@ -514,7 +530,7 @@ export class Viewer3D extends EventTarget {
   }
 
   _handleClick(e) {
-    if (this.pickEnabled === false) return; // read-only viewer: no LED editing
+    if (this.ledOnly || this.pickEnabled === false) return; // read-only viewer: no LED editing
     const mesh = this._pickMesh(e);
     const additive = e.shiftKey || e.ctrlKey || e.metaKey;
     if (!mesh) {
@@ -580,7 +596,7 @@ export class Viewer3D extends EventTarget {
   }
 
   _handleHover(e) {
-    if (this.pickEnabled === false) return; // read-only viewer: no hover highlight
+    if (this.ledOnly || this.pickEnabled === false) return; // read-only viewer: no hover highlight
     if (this._dragStart) return; // skip while orbiting
     const mesh = this._pickMesh(e);
     if (mesh === this._hoverMesh) return;
@@ -647,7 +663,7 @@ export class Viewer3D extends EventTarget {
   // frame first so the capture matches what's on screen.
   captureThumbnail(maxW = 320, maxH = 200) {
     try {
-      this.renderer.render(this.scene, this.camera);
+      renderPreview(this.modelRoot, this.ledOnly, () => this.renderer.render(this.scene, this.camera));
       const src = this.renderer.domElement;
       const sw = src.width, sh = src.height;
       if (!sw || !sh) return null;
@@ -691,7 +707,7 @@ export class Viewer3D extends EventTarget {
         const el = document.getElementById('status-fps');
         if (el) el.textContent = `${this._fps} FPS`;
       }
-      this.renderer.render(this.scene, this.camera);
+      renderPreview(this.modelRoot, this.ledOnly, () => this.renderer.render(this.scene, this.camera));
     }
     // Stay awake only while there's a reason to: a playing video, camera
     // momentum, or a pending render. Otherwise sleep until an event (camera
