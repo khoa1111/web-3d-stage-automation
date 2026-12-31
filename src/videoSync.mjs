@@ -1,4 +1,9 @@
 import { requestPlaybackTick } from './playbackTick.mjs';
+// Use the same end position for playback, manual scrubbing and pause.
+function holdTime(duration) {
+  return Math.max(0, duration - 0.01);
+}
+
 export function followerAction(t, duration, currentTime, paused, seeking) {
   if (seeking) return 'none';
   if (!Number.isFinite(t) || t < 0) return 'none';
@@ -6,7 +11,7 @@ export function followerAction(t, duration, currentTime, paused, seeking) {
   if (!Number.isFinite(currentTime) || currentTime < 0) return 'none';
 
   if (t >= duration) {
-    const onLastFrame = currentTime >= duration - 0.05;
+    const onLastFrame = currentTime >= holdTime(duration) - 1e-6;
     if (!paused || !onLastFrame) return 'hold';
     return 'none';
   }
@@ -21,7 +26,8 @@ export class VideoSync {
     this.editor=editor;
     this.formatTime=formatTime;
     this._blocked=new WeakSet();
-    
+    this._failedSeeks = new WeakSet();
+
     this._nextAlign=new WeakMap();
     this._trim = new Map();
     this._pendingStarts = [];
@@ -62,13 +68,19 @@ export class VideoSync {
     }
     if (vs.length && vs.length === this.videos.length && vs.every((v, i) => this.videos[i] === v)) {
       this._renderControls();
-      if (this.isPlaying() && this._timeline().length) this._startTick();
+      if (this._running && this._timeline().length) this._startTick();
       return;
     }
     this._cleanupListeners();
     this.videos = vs;
     this._flushStarts(true);
     this._running=this._timeline().some(v=>!v.paused&&!v.ended);
+
+    // A removed clock may promote a previously failed follower.
+    const newMaster = this._master();
+    if (this._running && newMaster && (this._failedSeeks.has(newMaster) || this._blocked.has(newMaster))) {
+      this._abortFollowers();
+    }
 
     if (!this.videos.length) {
       this._dom.ctrls.classList.add('hidden');
@@ -82,8 +94,7 @@ export class VideoSync {
       const onState = event => {
         if(event.type==='play' && v===this._master()&&!v.paused){this._running=true;this._startTick();}
         if(event.type==='ended' && v===this._master() && v.ended && this._running){
-          this.seek(0);
-          this.play();
+          this._playTimeline();
         }
         this._renderControls();
       };
@@ -93,7 +104,7 @@ export class VideoSync {
       v.addEventListener('seeked',   onState); this._listeners.push([v, 'seeked', onState]);
     }
     this._renderControls();
-    if (this.isPlaying() && this._timeline().length) this._startTick();
+    if (this._running && this._timeline().length) this._startTick();
   }
 
   // Live streams (camera / screen / endless URL) have no seekable timeline, so
@@ -121,8 +132,22 @@ export class VideoSync {
 
   currentTime(){return this._master()?.currentTime || 0;}
 
+  // A replaced video may reject a seek while other groups still need the clock.
+  _seekFollower(v, t) {
+    if (this._failedSeeks.has(v)) return false;
+    try {
+      v.currentTime = t;
+      return true;
+    } catch {
+      this._failedSeeks.add(v);
+      this._restoreRate(v);
+      try { v.pause(); } catch { /* Already detached. */ }
+      return false;
+    }
+  }
+
   _start(v) {
-    if (!v.paused || this._blocked.has(v)) return;
+    if (!v.paused || this._blocked.has(v) || this._failedSeeks.has(v)) return;
     const attempt = this._blocked;
     v.play().catch(err => {
       if (err?.name === 'AbortError' || attempt !== this._blocked || !this.videos.includes(v) || (!v._isLive && !this._running)) return;
@@ -175,17 +200,33 @@ export class VideoSync {
   }
 
   play() {
+    this._failedSeeks = new WeakSet();
+    this._playTimeline();
+  }
+
+  // Automatic loops keep failed sources isolated until the user retries.
+  _playTimeline() {
     if (!this.videos.length) return;
     const timeline = this._timeline();
-    this._blocked=new WeakSet();
+    this._blocked = new WeakSet();
     this._running=timeline.length>0;
     const master=this._master();
-    if(master && (master.ended || master.currentTime>=master.duration))this.seek(0);
+    if (master && (master.ended || master.currentTime >= master.duration)) {
+      if (this.seek(0) === false) return;
+    }
     const t=this.currentTime();
     const clips=[];
     for(const v of timeline){
-      if(t>=v.duration){v.pause();continue;}
-      if(v!==master && Math.abs(v.currentTime-t)>.04)v.currentTime=t;
+      if (this._failedSeeks.has(v)) continue;
+      if (t >= v.duration) {
+        v.pause();
+        if (v !== master && !v.error && !v.seeking && Number.isFinite(v.duration) && v.duration > 0) {
+          const target = holdTime(v.duration);
+          if (v.currentTime < target - 1e-6) this._seekFollower(v, target);
+        }
+        continue;
+      }
+      if (v !== master && Math.abs(v.currentTime - t) > .04 && !this._seekFollower(v, t)) continue;
       clips.push(v);
     }
     this._startTogether(clips,t);
@@ -205,9 +246,9 @@ export class VideoSync {
     if (master && !master.error && Number.isFinite(t) && t >= 0) {
       for (const v of this._timeline()) {
         if (v === master || v.error || !Number.isFinite(v.duration) || v.duration <= 0) continue;
-        const target = t >= v.duration ? Math.max(0, v.duration - 0.01) : t;
-        if (t >= v.duration ? v.currentTime >= target : Math.abs(target - v.currentTime) <= 0.040001) continue;
-        try { v.currentTime = target; } catch { /* Media detached while pausing. */ }
+        const target = t >= v.duration ? holdTime(v.duration) : t;
+        if (t >= v.duration ? v.currentTime >= target - 1e-6 : Math.abs(target - v.currentTime) <= 0.040001) continue;
+        this._seekFollower(v, target);
       }
     }
     this._renderControls();
@@ -219,21 +260,37 @@ export class VideoSync {
   }
 
   seek(time) {
-    if(!Number.isFinite(time))return;
-    this._flushStarts(true);
-    const t=Math.max(0,Math.min(this.duration(),time));
-    const master=this._master();
-    const moving=master&&!master.paused&&!master.ended;
-    for(const v of this._timeline()){
-      if(!Number.isFinite(v.duration)||v.duration<=0)continue;
-      if(t>=v.duration && v!==master){
-        v.pause();
-        v.currentTime=Math.max(0,v.duration-.01);
-      }else{
-        v.currentTime=t;
-        if(moving && v.paused && t<v.duration)this._start(v);
+    if (!Number.isFinite(time)) return;
+    const t = Math.max(0, Math.min(this.duration(), time));
+    const master = this._master();
+    const delayedClock = this._running && this._pendingStarts.includes(master);
+    const moving = master && ((!master.paused && !master.ended) || delayedClock);
+    // A scrub supersedes the staggered start. Position each clip before starting it.
+    this._flushStarts();
+    this._restoreRates();
+    this._nextAlign = new WeakMap();
+    if (master) {
+      try {
+        master.currentTime = t;
+      } catch {
+        this._failedSeeks.add(master);
+        this._abortFollowers();
+        return false;
       }
     }
+    for (const v of this._timeline()) {
+      if (v === master) continue;
+      if (!Number.isFinite(v.duration) || v.duration <= 0) continue;
+      if (t >= v.duration) {
+        v.pause();
+        this._seekFollower(v, holdTime(v.duration));
+      } else {
+        if (!this._seekFollower(v, t)) continue;
+        if (moving && v.paused) this._start(v);
+      }
+    }
+    if (delayedClock) this._start(master);
+    if (moving) this._startTick();
     this._renderControls();
   }
 
@@ -346,13 +403,13 @@ export class VideoSync {
     if(!master.seeking && this.videos.length>1){
       const now=performance.now();
       for(const v of this.videos){
-        if(v===master||v._isLive||v.error||this._blocked.has(v))continue;
+        if(v===master||v._isLive||v.error||this._blocked.has(v)||this._failedSeeks.has(v))continue;
         const action=followerAction(t,v.duration,v.currentTime,v.paused,v.seeking);
         this._fineSync(v,master,action,now);
-        if(action==='hold'){v.pause();v.currentTime=Math.max(0,v.duration-.01);}
-        if(action==='resume'){v.currentTime=t;this._start(v);}
+        if(action==='hold'){v.pause();this._seekFollower(v, holdTime(v.duration));}
+        if (action === 'resume' && this._seekFollower(v, t)) this._start(v);
         if(action==='align'&&v.readyState>=2&&now>=(this._nextAlign.get(v)||0)){
-          v.currentTime=t;
+          if (!this._seekFollower(v, t)) continue;
           this._nextAlign.set(v,now+500);
         }
       }

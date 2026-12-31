@@ -216,3 +216,125 @@ for (const operation of ['start','pause','seek','unmute','refresh','repeat','hid
     x.pause();
   });
 }
+
+test('a paused shorter mapLED 45ms from its end must reach the last 25fps frame',()=>{
+  const {s,a,b}=setup();
+  s.play();a.currentTime=4;b.pause();b.currentTime=2.955;
+  s._tick();
+  assert.equal(b.currentTime,2.99);
+  assert.equal(followerAction(4,3,b.currentTime,true,false),'none');
+  assert.equal(followerAction(4,3,3,true,false),'none');
+});
+
+test('a new short mapLED added beyond its duration holds immediately on play',()=>{
+  const {s,videos}=instrumentControls();
+  s.play();s.seek(10);
+  const b=new Clip(3);
+  videos.push(b);s.refresh();s.play();
+  assert.ok(b.paused);
+  assert.equal(b.currentTime,2.99);
+  assert.equal(s.currentTime(),10);
+  s.seek(1);assert.ok(!b.paused);assert.equal(b.currentTime,1);
+});
+
+test('repeat play and ticks do not reseek a held mapLED or change audio',()=>{
+  const {s,a,b,live}=setup();let writes=0, time=0;
+  Object.assign(b,{volume:.35,muted:false});
+  Object.defineProperty(b,'currentTime',{get:()=>time,set:t=>{time=t;writes++}});
+  a.currentTime=4;
+  for(let i=0;i<100;i++){s.play();s._tick();}
+  assert.equal(writes,1);assert.equal(time,2.99);
+  assert.equal(b.volume,.35);assert.equal(b.muted,false);
+  assert.equal(live.currentTime,0);
+  time=3;s.play();s._tick();assert.equal(writes,1);
+});
+
+test('hold on play avoids invalid writes and tolerates unavailable media',()=>{
+  const {s,a,b}=setup();a.currentTime=4;
+  let attempts=0;
+  Object.defineProperty(b,'currentTime',{get:()=>0,set:()=>{attempts++;throw Error('detached')}});
+  b.seeking=true;s.play();b.seeking=false;
+  b.error={code:3};s.play();delete b.error;
+  b.duration=0;s.play();assert.equal(attempts,0);
+  b.duration=3;s.play();assert.equal(attempts,1);
+  assert.ok(!a.paused);
+});
+
+test('detached follower cannot break the master tick loop',()=>{
+  const {s,a,b}=setup();s.play();a.currentTime=4;
+  let attempts=0;
+  Object.defineProperty(b,'currentTime',{get:()=>0,set:()=>{attempts++;throw Error('detached')}});
+  s._tick();s._tick();
+  assert.equal(attempts,1);assert.ok(s._raf && !a.paused);
+});
+
+for (const operation of ['scrub', 'loop']) {
+  test(operation+' clears speed correction, drift history and stale seek cooldown',()=>{
+    const {s,a,b}=setup();
+    s.play();
+    a.playbackRate=b.playbackRate=1;
+    a.currentTime=2;
+    b.currentTime=1.95;
+    b.muted=true;
+    s._fineSync(b,a,'none',0);
+    s._fineSync(b,a,'none',351);
+    assert.equal(b.playbackRate,1.025);
+    s._nextAlign.set(b,Infinity);
+    if(operation==='scrub')s.seek(1);
+    else {
+      a.ended=a.paused=true;
+      a.currentTime=a.duration;
+      a.dispatchEvent(new Event('ended'));
+    }
+    assert.equal(b.playbackRate,1);
+    assert.equal(s._trim.size,0);
+    a.currentTime=b.currentTime+.055;
+    s._fineSync(b,a,'none',800);
+    assert.equal(b.playbackRate,1);
+    a.currentTime+=.2;
+    s._tick();
+    assert.equal(b.currentTime,a.currentTime);
+    s.pause();
+  });
+}
+
+for(const delayed of ['master','follower']){
+  for(const target of [1,4]){
+    test('scrub to '+target+' during delayed '+delayed+' starts only eligible clips at the target',t=>{
+      t.mock.timers.enable({apis:['setTimeout']});
+      const {s,a,b}=setup();
+      const [wait,immediate]=delayed==='master'?[a,b]:[b,a];
+      wait.muted=immediate.muted=true;
+      wait.webkitAudioDecodedByteCount=0;
+      immediate.webkitAudioDecodedByteCount=9;
+      const starts=[];
+      wait.play=function(){starts.push(this.currentTime);return Clip.prototype.play.call(this)};
+      s.play();
+      assert.ok(wait.paused);
+      s.seek(target);
+      t.mock.timers.tick(50);
+      assert.deepEqual(starts,target>=wait.duration?[]:[target]);
+      assert.equal(a.currentTime,target);
+      assert.equal(b.paused,target>=b.duration);
+      assert.equal(b.currentTime,target>=b.duration?2.99:target);
+      assert.ok(!a.paused && s._raf);
+      s.pause();
+    });
+  }
+}
+
+test('a failed clock scrub cancels the deferred start before any follower plays',t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {s,a,b,live}=setup();
+  a.muted=b.muted=true;
+  a.webkitAudioDecodedByteCount=10;
+  b.webkitAudioDecodedByteCount=0;
+  const start=t.mock.method(b,'play');
+  s.play();
+  Object.defineProperty(a,'currentTime',{get:()=>0,set:()=>{throw Error('removed')}});
+  s.seek(2);
+  t.mock.timers.tick(50);
+  assert.equal(start.mock.callCount(),0);
+  assert.ok(a.paused&&b.paused&&!s._running&&!s._raf&&!live.paused);
+  s.pause();
+});
