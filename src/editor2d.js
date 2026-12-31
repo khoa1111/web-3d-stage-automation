@@ -200,6 +200,8 @@ export class Editor2D extends EventTarget {
   // swaps whole maps in/out to change scenes.
   getGroupsMap() { return this._groups; }
   setGroupsMap(map) {
+    this._cancelMapledDrag();
+    this._cancelMapledNotifications();
     this._unbindVideoListeners();
     // Pause EVERY video in the outgoing scene (not just the active group's) so
     // off-screen scenes stop decoding/uploading frames after a swap.
@@ -241,7 +243,11 @@ export class Editor2D extends EventTarget {
   forgetGroup(name) {
     const g = this._groups.get(name);
     if (!g) return;
-    if (name === this.activeGroup) this._unbindVideoListeners();
+    this._pendingMapledKeys?.delete(name);
+    if (name === this.activeGroup) {
+      this._cancelMapledDrag();
+      this._unbindVideoListeners();
+    }
     if (g.image instanceof HTMLVideoElement) {
       try { g.image.pause(); } catch {}
       stopLiveStream(g.image);
@@ -274,6 +280,7 @@ export class Editor2D extends EventTarget {
   set mapled(v) {
     if (!v) return;
     const g = this._ensureGroup(this._activeKey());
+    this._cancelMapledDrag();
     if (typeof v.x === 'number') g.x = v.x;
     if (typeof v.y === 'number') g.y = v.y;
     if (typeof v.scale === 'number') g.scale = v.scale;
@@ -292,6 +299,7 @@ export class Editor2D extends EventTarget {
   setActiveGroup(name) {
     const v = (name == null) ? '' : String(name);
     if (v === this.activeGroup) return;
+    this._cancelMapledDrag();
 
     // VideoSync owns transport across groups. Only change the 2D display.
     this.activeGroup = v;
@@ -325,6 +333,7 @@ export class Editor2D extends EventTarget {
   // WebRTC/WHEP endpoint). Persisted in the project so a shared link reconnects
   // the live feed. Local files (sourceFile) and capture devices have none.
   setMapledImage(src, sourceFile = null, streamInfo = null, preserveLayout = false) {
+    this._cancelMapledDrag();
     const key = this._activeKey();
     const g = this._ensureGroup(key);
 
@@ -372,6 +381,7 @@ export class Editor2D extends EventTarget {
   setSnap(on) { this.snapToGrid = !!on; }
 
   setTool(tool) {
+    if (tool !== 'mapled') this._cancelMapledDrag();
     if (tool === 'pan') this._tool = 'pan';
     else if (tool === 'mapled') this._tool = 'mapled';
     else this._tool = 'select';
@@ -451,6 +461,7 @@ export class Editor2D extends EventTarget {
     const finalW = sz.w * s;
     const finalH = sz.h * s;
 
+    this._cancelMapledDrag();
     this.dispatchEvent(new CustomEvent('transaction-start', { detail: { kind: 'mapled-fit' } }));
     cur.scale = s;
     cur.x = x0 + (aw - finalW) / 2;
@@ -486,6 +497,7 @@ export class Editor2D extends EventTarget {
   rotateMapled(rad = Math.PI / 2) {
     const g = this._currentMapled();
     if (!g || !g.image) return false;
+    this._cancelMapledDrag();
     g.rotation = ((g.rotation || 0) + rad) % (Math.PI * 2);
     this.render();
     this._emitMapledChanged();
@@ -496,6 +508,7 @@ export class Editor2D extends EventTarget {
   flipMapled(axis) {
     const g = this._currentMapled();
     if (!g || !g.image) return false;
+    this._cancelMapledDrag();
     if (axis === 'h') g.flipH = !g.flipH;
     else g.flipV = !g.flipV;
     this.render();
@@ -710,7 +723,23 @@ export class Editor2D extends EventTarget {
     new ResizeObserver(() => this.resize()).observe(this.container);
   }
 
+  _cancelMapledDrag() {
+    if (this._mode !== 'mapled-drag' && !this._mode?.startsWith('mapled-resize-')) return;
+    const pointerId = this._dragOrigin?.pointerId;
+    this._mode = null;
+    this._dragOrigin = null;
+    if (pointerId != null) {
+      try { this.canvas.releasePointerCapture(pointerId); } catch (_) {}
+    }
+  }
+
+  _isOtherMapledPointer(e) {
+    const o = this._dragOrigin;
+    return o?.pointerId != null && e.pointerId !== o.pointerId;
+  }
+
   _onDown(e) {
+    if (this._isOtherMapledPointer(e)) return;
     this.canvas.setPointerCapture(e.pointerId);
     const rect = this.canvas.getBoundingClientRect();
     const px = e.clientX - rect.left, py = e.clientY - rect.top;
@@ -731,14 +760,15 @@ export class Editor2D extends EventTarget {
     if (this._tool === 'mapled') {
       if (!hit) return;
       const cur = this._ensureGroup(this._activeKey());
-      this.dispatchEvent(new CustomEvent('transaction-start', { detail: { kind: 'mapled-move' } }));
       this._mode = hit.kind;
       const sz = this._mapledNaturalSize(cur.image);
       this._dragOrigin = {
+        pointerId: e.pointerId,
         x: cur.x, y: cur.y, scale: cur.scale,
         natW: sz.w, natH: sz.h,
         worldDown: w,
       };
+      this.dispatchEvent(new CustomEvent('transaction-start', { detail: { kind: 'mapled-move' } }));
       return;
     }
 
@@ -796,6 +826,7 @@ export class Editor2D extends EventTarget {
   }
 
   _onMove(e, redraw = true) {
+    if (this._isOtherMapledPointer(e)) return;
     const rect = this.canvas.getBoundingClientRect();
     const px = e.clientX - rect.left, py = e.clientY - rect.top;
     this._lastPointer = { px, py };
@@ -965,6 +996,7 @@ export class Editor2D extends EventTarget {
   }
 
   _onUp(e) {
+    if (this._isOtherMapledPointer(e)) return;
     if (this._ledMoveFrame !== null) {
       cancelAnimationFrame(this._ledMoveFrame);
       this._ledMoveFrame = null;
@@ -1130,12 +1162,27 @@ export class Editor2D extends EventTarget {
     cancel?.();
   }
 
+  // Selection can change before the timer fires. Keep one event per edited group.
   _emitMapledChanged() {
+    if (!this._pendingMapledKeys) this._pendingMapledKeys = new Set();
+    this._pendingMapledKeys.add(this._activeKey());
     if (this._mapledEmitTimer) return;
     this._mapledEmitTimer = setTimeout(() => {
       this._mapledEmitTimer = 0;
-      this.dispatchEvent(new CustomEvent('mapled-changed', { detail: { group: this._activeKey() } }));
+      const keys = this._pendingMapledKeys;
+      this._pendingMapledKeys = new Set();
+      const snap = this._groups;
+      for (const key of keys) {
+        if (this._groups !== snap) break;
+        if (snap.has(key))
+          this.dispatchEvent(new CustomEvent('mapled-changed', { detail: { group: key } }));
+      }
     }, 0);
+  }
+
+  _cancelMapledNotifications() {
+    if (this._mapledEmitTimer) { clearTimeout(this._mapledEmitTimer); this._mapledEmitTimer = 0; }
+    if (this._pendingMapledKeys) this._pendingMapledKeys.clear();
   }
 
   // ============ Rendering ============
