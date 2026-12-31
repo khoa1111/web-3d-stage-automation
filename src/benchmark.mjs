@@ -1,3 +1,36 @@
+export function qualityDelta(a, b) {
+  const ok = v => Number.isSafeInteger(v) && v >= 0;
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== 2 || b.length !== 2) return null;
+  if (![...a, ...b].every(ok)) return null;
+  if (a[1] > a[0] || b[1] > b[0]) return null;
+  const total = b[0] - a[0];
+  const dropped = b[1] - a[1];
+  if (total <= 0 || dropped < 0 || dropped > total) return null;
+  return { total, dropped, percent: dropped / total * 100 };
+}
+
+export function measureDrops(video) {
+  const snap = () => {
+    try { const q = video.getVideoPlaybackQuality(); return q ? [q.totalVideoFrames, q.droppedVideoFrames] : null; }
+    catch { return null; }
+  };
+  const a = snap();
+  let cache;
+  return () => {
+    if (cache !== undefined) return cache;
+    const d = qualityDelta(a, snap());
+    cache = d
+      ? `dropped ${d.dropped}/${d.total} (${d.percent < 1 && d.percent.toFixed(3) === "1.000" ? "<1" : d.percent.toFixed(3)}%, ${d.percent < 1 ? 'under' : 'at least'} 1%)`
+      : 'quality unavailable';
+    return cache;
+  };
+}
+
+function measurePair(master, short) {
+  const [sM, sW] = [measureDrops(master), measureDrops(short)];
+  return () => `Master ${sM()} | Follower ${sW()} (browser counters only)`;
+}
+
 export function trimRate(delta) {
   if (!Number.isFinite(delta) || Math.abs(delta) <= 0.012) return 1;
   const raw = 1 + delta * 0.8;
@@ -17,9 +50,11 @@ export function mountBenchmark(sync){
   if(!master||!short)return;
   const panel=document.createElement('dialog');
   panel.className='map-batch';
-  panel.innerHTML='<h2>Sync test · 2 × 512 × 256</h2><p>6 loops · muted clips · media clocks only</p><p role="status"></p><ol></ol><footer><button>Close</button></footer>';
+  panel.innerHTML='<h2>Sync test · 2 × 512 × 256</h2><p>6 loops · muted clips · media clocks + video counters</p><p role="status"></p><ol></ol><footer><button>Close</button></footer>';
   const status=panel.querySelector('[role=status]');
   const results=panel.querySelector('ol');
+  let endPair;
+  let deferredStart;
   let raf,loop=0,samples=[],start=0,skipped=0;
   const groups=[[],[]];
   let nextTrim=0;
@@ -45,7 +80,9 @@ export function mountBenchmark(sync){
   const modes=['R10','Trim'];
   function reset(){
     short.playbackRate=1;sync.pause();sync.trimEnabled=false;cancelAnimationFrame(raf);
-    master.removeEventListener('ended',finish,true);
+    if (deferredStart) document.removeEventListener('visibilitychange', deferredStart);
+    master.removeEventListener('ended', finish, { capture: true });
+    deferredStart = null;
     document.removeEventListener('visibilitychange',visibility);
   }
   function visibility(){
@@ -58,6 +95,7 @@ export function mountBenchmark(sync){
     groups[mode].push(...samples);
     samples=[];skipped=0;loop++;
     if(loop===6){
+      result(endPair()); endPair = null;
       reset();
       status.textContent='Complete · '+((performance.now()-start)/1000).toFixed(1)+' s';
       groups.forEach((g,i)=>result(modes[i]+' total · '+summarize(g)));
@@ -81,8 +119,15 @@ export function mountBenchmark(sync){
       document.removeEventListener('visibilitychange',startVisible);
       if(!panel.open)return;
       document.addEventListener('visibilitychange',visibility);
-      status.textContent='Loop 1 / 6 · R10';start=performance.now();sync.play();draw();
+      status.textContent='Loop 1 / 6 · R10';start=performance.now();
+      endPair = measurePair(master, short);
+      sync.play();draw();
     };
-    document.addEventListener('visibilitychange',startVisible);
-  }else{start=performance.now();sync.play();draw();}
+    deferredStart = startVisible;
+    document.addEventListener('visibilitychange', deferredStart);
+  }else{
+    start=performance.now();
+    endPair = measurePair(master, short);
+    sync.play();draw();
+  }
 }
