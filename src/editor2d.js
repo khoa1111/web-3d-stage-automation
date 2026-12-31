@@ -51,6 +51,7 @@ export class Editor2D extends EventTarget {
     // Per-group mapled state. Key is the group name ('' for ungrouped).
     /** @type {Map<string, { image: any, x:number, y:number, scale:number, opacity:number }>} */
     this._groups = new Map();
+    this._pendingImports = new Map();
     this.activeGroup = '';
 
     // Master audio: a global gain/mute over every group's video. Default ON at
@@ -89,7 +90,15 @@ export class Editor2D extends EventTarget {
     this._mapledEmitTimer = 0;
 
     this._bind();
-    ledManager.on('change', () => this.render());
+    ledManager.on('change', () => {
+      if (this._pendingImports.size) {
+        const groups = ledManager.listGroups();
+        for (const key of this._pendingImports.keys()) {
+          if (key && !groups.includes(key)) this._pendingImports.delete(key);
+        }
+      }
+      this.render();
+    });
     ledManager.on('selection', () => this.render());
 
     this.resize();
@@ -200,6 +209,7 @@ export class Editor2D extends EventTarget {
   // swaps whole maps in/out to change scenes.
   getGroupsMap() { return this._groups; }
   setGroupsMap(map) {
+    this.cancelMapledImports();
     this._cancelMapledDrag();
     this._cancelMapledNotifications();
     this._unbindVideoListeners();
@@ -241,6 +251,7 @@ export class Editor2D extends EventTarget {
 
   // Drop a group's mapled state (used when un-grouping or removing the group).
   forgetGroup(name) {
+    this._pendingImports.delete(name);
     const g = this._groups.get(name);
     if (!g) return;
     this._pendingMapledKeys?.delete(name);
@@ -329,15 +340,29 @@ export class Editor2D extends EventTarget {
     this.render();
   }
 
+  // Decode can finish after selection changes. Each group owns its latest request.
+  beginMapledImport() {
+    const key = this._activeKey();
+    const token = Symbol();
+    this._pendingImports.set(key, token);
+    const current = () => this._pendingImports.get(key) === token;
+    const finish = () => { if (current()) this._pendingImports.delete(key); };
+    return { key, current, finish };
+  }
+
+  cancelMapledImports() { this._pendingImports.clear(); }
+
   // streamInfo = { url, kind } for re-attachable live sources (a stream URL or a
   // WebRTC/WHEP endpoint). Persisted in the project so a shared link reconnects
   // the live feed. Local files (sourceFile) and capture devices have none.
-  setMapledImage(src, sourceFile = null, streamInfo = null, preserveLayout = false) {
-    this._cancelMapledDrag();
-    const key = this._activeKey();
+  setMapledImage(src, sourceFile = null, streamInfo = null, preserveLayout = false, key = this._activeKey()) {
+    this._pendingImports.delete(key);
+    const visible = key === this.activeGroup;
+    if (visible) {
+      this._cancelMapledDrag();
+      this._unbindVideoListeners();
+    }
     const g = this._ensureGroup(key);
-
-    this._unbindVideoListeners();
     if (g.image instanceof HTMLVideoElement && g.image !== src) {
       try { g.image.pause(); } catch {}
       stopLiveStream(g.image);
@@ -358,10 +383,10 @@ export class Editor2D extends EventTarget {
       // freshly-assigned video.
       src.muted = !(this.masterAudioOn && g.audioOn);
       src.volume = this.masterVolume;
-      this._bindVideoListeners(src);
+      if (visible) this._bindVideoListeners(src);
     }
     this.render();
-    this._emitMapledChanged();
+    this._emitMapledChanged(key);
   }
 
   getVideo() {
@@ -426,10 +451,10 @@ export class Editor2D extends EventTarget {
   }
 
   // ============ Auto-fit mapled to active group ============
-  autoFitMapled() {
-    const cur = this._currentMapled();
+  autoFitMapled(key = this.activeGroup) {
+    const cur = key === GROUP_ALL ? null : this._groups.get(key);
     if (!cur || !cur.image) return false;
-    const leds = this._activeGroupLeds().filter(l => !l.hidden);
+    const leds = this._activeGroupLeds(key).filter(l => !l.hidden);
     if (!leds.length) return false;
 
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -461,19 +486,19 @@ export class Editor2D extends EventTarget {
     const finalW = sz.w * s;
     const finalH = sz.h * s;
 
-    this._cancelMapledDrag();
+    if (key === this.activeGroup) this._cancelMapledDrag();
     this.dispatchEvent(new CustomEvent('transaction-start', { detail: { kind: 'mapled-fit' } }));
     cur.scale = s;
     cur.x = x0 + (aw - finalW) / 2;
     cur.y = y0 + (ah - finalH) / 2;
     this.render();
-    this._emitMapledChanged();
+    this._emitMapledChanged(key);
     return true;
   }
 
-  _activeGroupLeds() {
-    if (this.activeGroup === GROUP_ALL) return this.ledManager.list();
-    return this.ledManager.list().filter(l => (l.group || '') === this.activeGroup);
+  _activeGroupLeds(key = this.activeGroup) {
+    if (key === GROUP_ALL) return this.ledManager.list();
+    return this.ledManager.list().filter(l => (l.group || '') === key);
   }
 
   setSolo(on) {
@@ -1163,9 +1188,9 @@ export class Editor2D extends EventTarget {
   }
 
   // Selection can change before the timer fires. Keep one event per edited group.
-  _emitMapledChanged() {
+  _emitMapledChanged(key = this._activeKey()) {
     if (!this._pendingMapledKeys) this._pendingMapledKeys = new Set();
-    this._pendingMapledKeys.add(this._activeKey());
+    this._pendingMapledKeys.add(key);
     if (this._mapledEmitTimer) return;
     this._mapledEmitTimer = setTimeout(() => {
       this._mapledEmitTimer = 0;

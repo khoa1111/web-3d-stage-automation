@@ -1,0 +1,150 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Editor2D, GROUP_ALL } from '../src/editor2d.js';
+import { importMapledFile } from '../src/mapledImport.mjs';
+
+class Video extends EventTarget {
+  paused = true;
+  videoWidth = 400;
+  videoHeight = 200;
+}
+globalThis.HTMLVideoElement = Video;
+class Editor extends Editor2D {
+  _bind() {}
+  render() {}
+  resize() {}
+}
+const image = () => ({ width: 400, height: 200 });
+function setup() {
+  const urls = [];
+  const callbacks = {};
+  const leds = [
+    { group: '', map2d: { x: 20, y: 10, w: 800, h: 400, rotation: 0 } },
+    { group: 'wing', map2d: { x: 900, y: 100, w: 200, h: 100, rotation: 0 } }
+  ];
+  const editor = new Editor({ getContext() {}, parentElement: {} }, {
+    list: () => leds, listGroups: () => leds.map(l => l.group),
+    on(name, fn) { callbacks[name] = fn; }
+  });
+  function start(name, restoring = false) {
+    let resolve, reject;
+    const done = importMapledFile(editor, { name }, restoring, urls, () =>
+      new Promise((res, rej) => { resolve = res; reject = rej; }));
+    return {
+      done,
+      fail: () => { reject(new Error(name)); return done; },
+      finish(media = image(), url) { resolve({ media, url }); return done; }
+    };
+  }
+  return { editor, urls, leds, callbacks, start, group: (key = '') => editor.getGroupsMap().get(key) };
+}
+
+for (const reverse of [true, false]) {
+  test('different groups finish independently, reverse=' + reverse, async () => {
+    const { editor, start, group } = setup();
+    const changes = [];
+    editor.addEventListener('mapled-changed', e => changes.push(e.detail.group));
+    const center = start('center');
+    editor.setActiveGroup('wing');
+    const wing = start('wing');
+    for (const task of reverse ? [wing, center] : [center, wing]) await task.finish();
+    assert.equal(editor.activeGroup, 'wing');
+    assert.equal(group()._sourceFile.name, 'center');
+    assert.equal(group('wing')._sourceFile.name, 'wing');
+    assert.deepEqual([group().x, group().y, group().scale], [20, 10, 2]);
+    assert.deepEqual(editor.mapled, { x: 900, y: 100, scale: .5 });
+    await new Promise(resolve => setTimeout(resolve, 5));
+    assert.deepEqual(changes.sort(), ['', 'wing']);
+  });
+
+  test('last request wins within one group, reverse=' + reverse, async () => {
+    const { start, group } = setup();
+    const first = start('old'), second = start('new');
+    for (const task of reverse ? [second, first] : [first, second]) await task.finish();
+    assert.equal(await first.done, null);
+    assert.equal(group()._sourceFile.name, 'new');
+  });
+}
+
+for (const reason of ['scene', 'scene round trip', 'model', 'forget', 'rename', 'direct replacement']) {
+  test('pending request discarded on ' + reason, async () => {
+    const { editor, start, group, leds, callbacks } = setup();
+    editor.setActiveGroup('wing');
+    const old = editor.getGroupsMap();
+    const pending = start('late');
+    if (reason.startsWith('scene')) editor.setGroupsMap(new Map());
+    if (reason === 'scene round trip') editor.setGroupsMap(old);
+    if (reason === 'model') editor.cancelMapledImports();
+    if (reason === 'forget') editor.forgetGroup('wing');
+    if (reason === 'rename') { leds[1].group = 'left'; callbacks.change(); }
+    if (reason === 'direct replacement') editor.setMapledImage(image(), { name: 'direct' });
+    assert.equal(await pending.finish(), null);
+    assert.equal(group('wing')?._sourceFile?.name, reason === 'direct replacement' ? 'direct' : undefined);
+  });
+}
+
+test('restoring preserves layout after selection changes', async () => {
+  const { editor, start, group } = setup();
+  editor.mapled = { x: 15, y: 12, scale: .7 };
+  const pending = start('restored', true);
+  editor.setActiveGroup(GROUP_ALL);
+  await pending.finish();
+  assert.deepEqual([group().x, group().y, group().scale], [15, 12, .7]);
+  assert.equal(editor.activeGroup, GROUP_ALL);
+});
+
+test('inactive video respects audio without displacing the active listener or drag', async () => {
+  const { editor, start, urls } = setup();
+  editor.setGroupAudio('', true);
+  editor.setMasterAudio(true);
+  editor.setMasterVolume(.35);
+  const pending = start('center');
+  editor.setActiveGroup('wing');
+  const wing = new Video(), center = new Video();
+  editor.setMapledImage(wing);
+  editor._mode = 'mapled-drag';
+  editor._dragOrigin = { pointerId: 3 };
+  await pending.finish(center, 'blob:center');
+  assert.equal(editor._video, wing);
+  assert.equal(editor._mode, 'mapled-drag');
+  assert.equal(center.muted, false);
+  assert.equal(center.volume, .35);
+  assert.deepEqual(urls, ['blob:center']);
+  editor.setActiveGroup('');
+  assert.equal(editor._video, center);
+});
+
+test('stale errors are ignored and a current failure keeps the previous image', async () => {
+  const { editor, start, group } = setup();
+  const original = image();
+  editor.setMapledImage(original);
+  const stale = start('stale'), current = start('current');
+  assert.equal(await stale.fail(), null);
+  await assert.rejects(current.fail(), /current/);
+  assert.equal(group().image, original);
+  assert.equal(editor._pendingImports.size, 0);
+});
+
+test('an unused video URL is released exactly once', async t => {
+  const { start, urls, editor } = setup();
+  const revoke = t.mock.method(URL, 'revokeObjectURL', () => {});
+  const stale = start('stale');
+  editor.forgetGroup('');
+  assert.equal(await stale.finish(new Video(), 'blob:late'), null);
+  assert.deepEqual(urls, []);
+  assert.deepEqual(revoke.mock.calls.map(c => c.arguments), [['blob:late']]);
+});
+
+test('default video decoder handles decode failure and releases its URL', async t => {
+  const { editor, urls } = setup();
+  const revoke = t.mock.method(URL, 'revokeObjectURL', () => {});
+  t.mock.method(URL, 'createObjectURL', () => 'blob:failed');
+  const video = new Video();
+  globalThis.document = { createElement: () => video };
+  t.after(() => { delete globalThis.document; });
+  const done = importMapledFile(editor, { type: '', name: 'test.MP4' }, false, urls);
+  video.dispatchEvent(new Event('error'));
+  await assert.rejects(done, /Could not read video/);
+  assert.deepEqual(urls, []);
+  assert.deepEqual(revoke.mock.calls.map(c => c.arguments), [['blob:failed']]);
+});

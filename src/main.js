@@ -3,13 +3,14 @@
 
 import { LedManager } from './ledManager.js';
 import { Viewer3D } from './viewer3d.js';
+import { importMapledFile, isMapledVideo } from './mapledImport.mjs';
 import { Editor2D, GROUP_ALL } from './editor2d.js';
 import { UI } from './ui.js';
 import { UndoStack } from './undoStack.js';
 import { SectionsManager } from './sectionsManager.js';
 import { SceneManager } from './scenes.js';
 import { loadModelFromFile } from './fileLoader.js';
-import { $, looksLikeLed, readFileAsDataURL, setStatus, toast } from './utils.js';
+import { $, looksLikeLed, setStatus, toast } from './utils.js';
 import { i18n, t } from './i18n.js';
 
 // ============ Module instances ============
@@ -115,6 +116,7 @@ async function handle3DFile(file, propagateError = false) {
 }
 
 function afterModelLoaded(root, fileName) {
+  editor.cancelMapledImports();
   ledManager.setModelRoot(root);
   viewer.setModel(root);
   ui.setModel(root);
@@ -157,44 +159,28 @@ function importMapledForGroup(groupName) {
 }
 
 async function loadMapledFile(file, restoring = false) {
-  if (file.type.startsWith('video/') || /\.(mp4|webm|mov|m4v|ogv)$/i.test(file.name)) {
-    const url = URL.createObjectURL(file);
-    _mapledObjectUrls.push(url);
-    const video = document.createElement('video');
-    video.src = url;
-    video.loop = false;
-    video.muted = true;
-    video.playsInline = true;
-    video.crossOrigin = 'anonymous';
-    await new Promise((res, rej) => {
-      video.addEventListener('loadeddata', res, { once: true });
-      video.addEventListener('error', () => rej(new Error('Could not read video')), { once: true });
-    });
-    editor.setMapledImage(video, file, null, restoring);
-    if (!restoring) editor.autoFitMapled();
-    videoSync.refresh();
-    videoSync.play();
-    if (!_viewerMode) setMode('2d');
-    toast(t('toast.videoLoaded', { w: video.videoWidth, h: video.videoHeight, time: formatTime(video.duration) }), 'success');
-  } else if (file.type.startsWith('image/')) {
-    try {
-      const url = await readFileAsDataURL(file);
-      const img = new Image();
-      await new Promise((res, rej) => {
-        img.onload = res;
-        img.onerror = () => rej(new Error('Could not read image'));
-        img.src = url;
-      });
-      editor.setMapledImage(img, file, null, restoring);
-      if (!restoring) editor.autoFitMapled();
-      videoSync.refresh();
-      if (!_viewerMode) setMode('2d');
-      toast(t('toast.imageLoaded', { w: img.naturalWidth, h: img.naturalHeight }), 'success');
-    } catch (err) {
-      toast(err.message, 'error');
-    }
-  } else {
+  const video = isMapledVideo(file);
+  if (!video && !file.type.startsWith('image/')) {
     toast(t('toast.unsupported'), 'warn');
+    return;
+  }
+
+  let media;
+  try {
+    media = await importMapledFile(editor, file, restoring, _mapledObjectUrls);
+  } catch (err) {
+    if (restoring) throw err;
+    toast(err.message, 'error');
+    return;
+  }
+  if (!media) return;
+  videoSync.refresh();
+  if (video) videoSync.play();
+  if (!_viewerMode) setMode('2d');
+  if (video) {
+    toast(t('toast.videoLoaded', { w: media.videoWidth, h: media.videoHeight, time: formatTime(media.duration) }), 'success');
+  } else {
+    toast(t('toast.imageLoaded', { w: media.naturalWidth, h: media.naturalHeight }), 'success');
   }
 }
 
