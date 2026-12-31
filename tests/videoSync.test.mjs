@@ -338,3 +338,111 @@ test('a failed clock scrub cancels the deferred start before any follower plays'
   assert.ok(a.paused&&b.paused&&!s._running&&!s._raf&&!live.paused);
   s.pause();
 });
+
+// Synthetic decoded frames. The video clock resumes at the requested point
+// after a delay, while the reference clock keeps moving.
+function slowDecoder(t, muted) {
+  const {s,a,b,live}=setup();
+  a.duration=30; b.duration=20;
+  a.playbackRate=b.playbackRate=1;
+  b.muted=muted; b.volume=.4;
+  let ms=0;
+  t.mock.method(performance,'now',()=>ms);
+  s.play();
+  const targets=[];
+  let time=0;
+  Object.defineProperty(b,'currentTime',{
+    get:()=>time,
+    set(value){targets.push(value);time=value;b.seeking=true}
+  });
+  function tick(at,lag) {
+    ms=at;
+    a.currentTime=1+at/1000;
+    time=a.currentTime-lag;
+    s._tick();
+    return targets.at(-1)-a.currentTime;
+  }
+  function decoded(delay,offset=0) {
+    ms+=delay;
+    a.currentTime=1+ms/1000;
+    time+=offset;
+    b.seeking=false;
+    b.dispatchEvent(new Event('seeked'));
+  }
+  return {s,a,b,live,targets,tick,decoded};
+}
+
+for(const muted of [true,false])for(const [first,second,expected] of [
+  [160,160,.04],[140,160,.04],[150,150,.04],[130,160,0],[161,161,0],
+  [150,180,0],[150,100,0],[350,350,0]
+]){
+  test('slow seek correction '+[muted,first,second],t=>{
+    const {s,b,live,targets,tick,decoded}=slowDecoder(t,muted);
+    assert.equal(tick(0,.18),0);
+    decoded(first);
+    assert.equal(tick(500,first/1000),0);
+    decoded(second);
+    assert.equal(tick(1000,Math.max(.14,second/1000)),0);
+    decoded(second);
+    const lead=tick(1500,Math.max(.14,second/1000));
+    assert.ok(Math.abs(lead-(muted?expected:0))<1e-6);
+    assert.equal(targets.length,4);
+    assert.equal(b.playbackRate,1);
+    assert.equal(b.muted,muted);
+    assert.equal(b.volume,.4);
+    assert.equal(live.currentTime,0);
+    decoded(40);
+    assert.equal(tick(2000,.16),0);
+    s.pause();
+  });
+}
+
+for(const mode of ['scrub','hidden','pause','reload','end','stale','no event','catch up','ahead','jump','wrong rate','benchmark','already synced','master stalled','failed','unmute','late','low data','muted then audible']){
+  test('discard obsolete seek estimates on '+mode,t=>{
+    const {s,a,b,targets,tick,decoded}=slowDecoder(t,true);
+    tick(0,.16);decoded(160);
+    tick(500,.16);decoded(160);
+    tick(1000,.16);
+    if(mode==='master stalled')a.paused=true;
+    if(mode==='muted then audible')b.muted=false;
+    if(mode==='no event')b.seeking=false;
+    else decoded(160,mode==='catch up'?.16:0);
+    a.paused=false; b.muted=true;
+    if(mode==='scrub'){s.seek(1);b.seeking=false;}
+    if(mode==='hidden'){s.visibilityChanged(true);s.visibilityChanged(false);}
+    if(mode==='pause'){s.pause();b.seeking=false;s.play();b.seeking=false;}
+    if(mode==='reload'){s.editor.groupsWithState=()=>[[0,{image:a}],[1,{image:b}]];s.refresh();}
+    if(mode==='end')b.duration=2.6;
+    if(mode==='unmute')b.muted=false;
+    if(mode==='late')b.duration=7.4;
+    if(mode==='low data')b.readyState=2;
+    if(mode==='wrong rate')b.playbackRate=.9;
+    if(mode==='benchmark')s.benchmarkActive=true;
+    if(mode==='already synced')tick(1300,.005);
+    if(mode==='failed'){b.error={code:3};tick(1300,.16);delete b.error;}
+    const count=targets.length;
+    const offset=tick(mode==='stale'?2300:1500,mode==='ahead'?-.16:mode==='jump'?.5:.16);
+    assert.equal(targets.length,count+1);
+    assert.equal(offset,0);
+    s.pause();
+  });
+}
+
+test('a muted decoder with 160ms seek latency converges without a seek loop',t=>{
+  const {s,a,b,targets,tick,decoded}=slowDecoder(t,true);
+  for(let at=0;at<2000;at+=500){
+    tick(at,.16);
+    decoded(160);
+  }
+  const initialLag=a.currentTime-b.currentTime;
+  assert.ok(Math.abs(initialLag-.12)<1e-6);
+  let lag=initialLag;
+  for(let at=1660;at<=7000;at+=20) {
+    lag-=(b.playbackRate-1)*.02;
+    tick(at,lag);
+    if(at>=6000)assert.ok(Math.abs(a.currentTime-b.currentTime)<.04);
+  }
+  assert.equal(targets.length,4);
+  assert.equal(b.playbackRate,1);
+  s.pause();
+});

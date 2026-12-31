@@ -21,6 +21,17 @@ export function followerAction(t, duration, currentTime, paused, seeking) {
   return 'none';
 }
 
+// After three consistent slow seeks, a one-frame lead at 25 fps can bring
+// the remaining lag into the muted rate correction range (up to 120 ms).
+function seekOffset(first, second, third) {
+  const earliest = Math.min(first, second, third);
+  const latest = Math.max(first, second, third);
+  if (!Number.isFinite(earliest) || !Number.isFinite(latest)) return 0;
+  if (earliest < .119999 || latest > .160001 || latest - earliest > .020001) return 0;
+  // Avoid rounding a residual of exactly 120 ms above the hard seek threshold.
+  return .04 + 1e-9;
+}
+
 export class VideoSync {
   constructor(editor, $, formatTime) {
     this.editor=editor;
@@ -29,11 +40,13 @@ export class VideoSync {
     this._failedSeeks = new WeakSet();
 
     this._nextAlign=new WeakMap();
+    this._samples = new WeakMap();
     this._trim = new Map();
     this._pendingStarts = [];
     if (typeof editor?.addEventListener === 'function') {
       editor.addEventListener('before-video-unmute', ({ detail: video }) => {
         if (this._pendingStarts.includes(video)) this._flushStarts(true);
+        this._samples.delete(video);
         this._restoreRate(video);
       });
     }
@@ -92,6 +105,7 @@ export class VideoSync {
     // Wire per-video listeners so the play/pause icon and seek bar reflect state.
     for (const v of this.videos) {
       const onState = event => {
+        if (event.type === 'seeked') this._recordSeek(v);
         if(event.type==='play' && v===this._master()&&!v.paused){this._running=true;this._startTick();}
         if(event.type==='ended' && v===this._master() && v.ended && this._running){
           this._playTimeline();
@@ -359,6 +373,7 @@ export class VideoSync {
   }
 
   _restoreRates() {
+    this._samples = new WeakMap();
     this._driftSince=new WeakMap();
     for (const [video,rate] of this._trim) video.playbackRate=rate;
     this._trim.clear();
@@ -393,6 +408,33 @@ export class VideoSync {
     if(video.playbackRate!==rate) video.playbackRate=rate;
   }
 
+  _recordSeek(v) {
+    const sample = this._samples.get(v);
+    if (!sample || sample.lag !== undefined) return;
+    const { master, target } = sample;
+    if (!v.muted || v.error || master.error || master !== this._master() || master.paused || master.seeking || v.paused ||
+        v.seeking || master.playbackRate !== 1 || v.playbackRate !== 1 ||
+        Math.abs(v.currentTime - target) > .04 || this.benchmarkActive) {
+      this._samples.delete(v);
+      return;
+    }
+    sample.lag = master.currentTime - v.currentTime;
+  }
+
+  _alignmentTarget(v, master, t, now) {
+    const prev = this._samples.get(v);
+    this._samples.delete(v);
+    if (v.muted !== true || this.benchmarkActive || master.error || v.playbackRate !== 1 || master.playbackRate !== 1 ||
+        master.readyState < 3 || v.readyState < 3 || t <= v.currentTime) return t;
+    const lag = prev && prev.master === master && now - prev.at <= 800 &&
+      Math.abs(t - v.currentTime - prev.lag) <= .040001 ? prev.lag : undefined;
+    const lead = seekOffset(prev?.second, prev?.first, lag);
+    // Leave enough playback time for the existing 2.5% trim to settle.
+    if (lead && t + 5 < v.duration) return t + lead;
+    this._samples.set(v, { master, target: t, at: now, first: lag, second: prev?.first });
+    return t;
+  }
+
   _tick(fallback = false){
     this._raf=0;
     if (this._pendingStarts.length) return;
@@ -403,13 +445,19 @@ export class VideoSync {
     if(!master.seeking && this.videos.length>1){
       const now=performance.now();
       for(const v of this.videos){
-        if(v===master||v._isLive||v.error||this._blocked.has(v)||this._failedSeeks.has(v))continue;
+        if (v.error) { this._samples.delete(v); continue; }
+        if(v===master||v._isLive||this._blocked.has(v)||this._failedSeeks.has(v))continue;
         const action=followerAction(t,v.duration,v.currentTime,v.paused,v.seeking);
+        if (action !== 'align' && !v.seeking) this._samples.delete(v);
         this._fineSync(v,master,action,now);
         if(action==='hold'){v.pause();this._seekFollower(v, holdTime(v.duration));}
         if (action === 'resume' && this._seekFollower(v, t)) this._start(v);
         if(action==='align'&&v.readyState>=2&&now>=(this._nextAlign.get(v)||0)){
-          if (!this._seekFollower(v, t)) continue;
+          const target = this._alignmentTarget(v, master, t, now);
+          if (!this._seekFollower(v, target)) {
+            this._samples.delete(v);
+            continue;
+          }
           this._nextAlign.set(v,now+500);
         }
       }
