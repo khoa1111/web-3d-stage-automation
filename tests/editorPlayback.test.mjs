@@ -180,3 +180,37 @@ test('rotated wing covers all four corners with minimal uniform scale',()=>{
     assert.ok(Math.abs(edge-1)<1e-9,'corner coverage at '+degree);
   }
 });
+for (const mode of ['group', 'master', 'volume', 'already audible', 'benchmark']) {
+  test('protect playback rate during ' + mode, () => {
+    const {e,a,b} = setup();
+    const controls = () => ({classList:{toggle(){},remove(){}}, addEventListener(){}});
+    const sync = new VideoSync(e,controls,String);
+    e.setMasterAudio(true);
+    if (mode === 'master' || mode === 'volume') e.setMasterAudio(false);
+    e.setGroupAudio('wing',mode !== 'group' && mode !== 'benchmark');
+    sync.refresh();
+    sync.play();
+    a.currentTime=1; b.currentTime=.946;
+    a.playbackRate=b.playbackRate=1;
+    if (mode === 'benchmark') sync.benchmarkActive = true;
+    sync._fineSync(b,a,'none',0);
+    sync._fineSync(b,a,'none',351);
+    if (mode !== 'already audible' && mode !== 'benchmark') {
+      assert.equal(b.playbackRate,1.025);
+      let muted=b.muted;
+      Object.defineProperty(b,'muted',{get:()=>muted,set:v=>{
+        if(!v) assert.equal(b.playbackRate,1);
+        muted=v;
+      }});
+      if(mode==='group') e.setGroupAudio('wing',true);
+      if(mode==='master') e.setMasterAudio(true);
+      if(mode==='volume') e.setMasterVolume(.4);
+      assert.equal(b.muted,false);
+    }
+    assert.equal(b.playbackRate,1);
+    sync._fineSync(b,a,'none',1000);
+    assert.equal(b.playbackRate,1);
+    assert.equal(sync._trim.size,0);
+    sync.pause();
+  });
+}

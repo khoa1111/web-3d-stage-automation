@@ -133,7 +133,15 @@ export class Editor2D extends EventTarget {
   _applyGroupAudio(name) {
     const g = this._groups.get(name == null ? '' : String(name));
     if (!g || !(g.image instanceof HTMLVideoElement)) return;
-    g.image.muted = !(this.masterAudioOn && g.audioOn);
+    this._applyVideoAudio(g);
+  }
+
+  _applyVideoAudio(g) {
+    const muted = !(this.masterAudioOn && g.audioOn);
+    if (!muted && g.image.muted) {
+      this.dispatchEvent(new CustomEvent('before-video-unmute', { detail: g.image }));
+    }
+    g.image.muted = muted;
     g.image.volume = this.masterVolume;
   }
 
@@ -180,8 +188,7 @@ export class Editor2D extends EventTarget {
   _applyAllAudio() {
     for (const [, g] of this._groups) {
       if (g.image instanceof HTMLVideoElement) {
-        g.image.muted = !(this.masterAudioOn && g.audioOn);
-        g.image.volume = this.masterVolume;
+        this._applyVideoAudio(g);
       }
     }
   }
@@ -381,8 +388,7 @@ export class Editor2D extends EventTarget {
     if (src instanceof HTMLVideoElement) {
       // Respect the group's audio flag (default muted) + master audio on the
       // freshly-assigned video.
-      src.muted = !(this.masterAudioOn && g.audioOn);
-      src.volume = this.masterVolume;
+      this._applyVideoAudio(g);
       if (visible) this._bindVideoListeners(src);
     }
     this.render();

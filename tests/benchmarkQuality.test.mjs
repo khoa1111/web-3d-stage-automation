@@ -140,3 +140,10 @@ test('one unsupported decoder does not hide the other result',()=>{
  assert.match(h.lines.join('\n'),/Master quality unavailable.*Follower dropped 0\/12/);
  h.clean();h.button.onclick();
 });
+test('benchmark owns rate adjustments only until reset',()=>{
+  const h=harness();
+  assert.equal(h.sync.benchmarkActive,true);
+  for(let i=0;i<6;i++)h.finish();
+  assert.equal(h.sync.benchmarkActive,false);
+  h.button.onclick();h.clean();
+});

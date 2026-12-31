@@ -1,3 +1,4 @@
+import { requestPlaybackTick } from './playbackTick.mjs';
 export function followerAction(t, duration, currentTime, paused, seeking) {
   if (seeking) return 'none';
   if (!Number.isFinite(t) || t < 0) return 'none';
@@ -22,6 +23,14 @@ export class VideoSync {
     this._blocked=new WeakSet();
     
     this._nextAlign=new WeakMap();
+    this._trim = new Map();
+    this._pendingStarts = [];
+    if (typeof editor?.addEventListener === 'function') {
+      editor.addEventListener('before-video-unmute', ({ detail: video }) => {
+        if (this._pendingStarts.includes(video)) this._flushStarts(true);
+        this._restoreRate(video);
+      });
+    }
     this._running=false;
     this.videos = [];
     this._listeners = []; // [el, evt, fn] entries
@@ -58,6 +67,7 @@ export class VideoSync {
     }
     this._cleanupListeners();
     this.videos = vs;
+    this._flushStarts(true);
     this._running=this._timeline().some(v=>!v.paused&&!v.ended);
 
     if (!this.videos.length) {
@@ -124,6 +134,7 @@ export class VideoSync {
   }
 
   _abortFollowers() {
+    this._flushStarts();
     this._running = false;
     for (const v of this._timeline()) {
       if (!v.paused) v.pause();
@@ -136,6 +147,33 @@ export class VideoSync {
     return this.videos.some(v => !v.paused && !v.ended);
   }
 
+  // Edge can start a muted video-only track ahead of a track with decoded audio.
+  // Give the audio clock a short lead without delaying an audible user gesture.
+  _startTogether(clips, t) {
+    this._flushStarts(false);
+    const allPaused = clips.every(v => v.paused);
+    const noLive   = clips.every(v => Number.isFinite(v.duration));
+    const mixed = t === 0 && allPaused && noLive && !this.benchmarkActive
+      && clips.some(v => v.webkitAudioDecodedByteCount > 0)
+      && clips.some(v => v.muted === true && v.webkitAudioDecodedByteCount === 0);
+    if (mixed) {
+      for (const v of clips)
+        if (v.muted === true && v.webkitAudioDecodedByteCount === 0) this._pendingStarts.push(v);
+        else this._start(v);
+      this._startTimer = setTimeout(() => this._flushStarts(true), 22);
+    } else {
+      for (const v of clips) this._start(v);
+    }
+  }
+  _flushStarts(run = false) {
+    if (!this._pendingStarts.length) return;
+    clearTimeout(this._startTimer); this._startTimer = null;
+    const pending = this._pendingStarts.splice(0);
+    if (!run || !this._running) return;
+    pending.filter(v => this.videos.includes(v)).forEach(v => this._start(v));
+    this._startTick();
+  }
+
   play() {
     if (!this.videos.length) return;
     const timeline = this._timeline();
@@ -144,16 +182,19 @@ export class VideoSync {
     const master=this._master();
     if(master && (master.ended || master.currentTime>=master.duration))this.seek(0);
     const t=this.currentTime();
+    const clips=[];
     for(const v of timeline){
       if(t>=v.duration){v.pause();continue;}
       if(v!==master && Math.abs(v.currentTime-t)>.04)v.currentTime=t;
-      this._start(v);
+      clips.push(v);
     }
+    this._startTogether(clips,t);
     for(const v of this._live())this._start(v);
     if(timeline.length)this._startTick();
   }
 
   pause() {
+    this._flushStarts();
     this._running = false;
     this._stopTick();
     for (const v of this.videos) v.pause();
@@ -179,6 +220,7 @@ export class VideoSync {
 
   seek(time) {
     if(!Number.isFinite(time))return;
+    this._flushStarts(true);
     const t=Math.max(0,Math.min(this.duration(),time));
     const master=this._master();
     const moving=master&&!master.paused&&!master.ended;
@@ -217,7 +259,13 @@ export class VideoSync {
     if (hasTimeline) {
       const timeText = `${this.formatTime(t)} / ${this.formatTime(D)}`;
       if (timeText !== this._dom.time.textContent) this._dom.time.textContent = timeText;
-      const seekVal = D > 0 ? String(Math.round((t / D) * 1000)) : '0';
+      // Keep the 0..1000 range and the low-write playback indicator.
+      // Paused review and input use steps no larger than 10 ms.
+      const precision = 10 ** Math.max(0, Math.ceil(Math.log10(D / 10 || 1)));
+      const step = String(1 / precision);
+      if (this._dom.seek.step !== step) this._dom.seek.step = step;
+      const scale = master?.paused ? precision : 1;
+      const seekVal = D > 0 ? String(Math.round((t / D) * 1000 * scale) / scale) : '0';
       if (seekVal !== this._dom.seek.value) this._dom.seek.value = seekVal;
     }
 
@@ -227,16 +275,80 @@ export class VideoSync {
     }
   }
 
-  _tick(){
+  visibilityChanged(hidden) {
+    const master = this._master();
+    if (hidden) {
+      this._flushStarts(true);
+      this._restoreRates();
+      this._hiddenClock = this._running && master && !master.paused ? master : null;
+      return;
+    }
+    const previous = this._hiddenClock;
+    this._hiddenClock = null;
+    if (!master || previous !== master || !this._running || master.error ||
+        master.ended || this._blocked.has(master)) return;
+    this._nextAlign = new WeakMap();
+    this._stopTick();
+    this._start(master);
+    this._startTick();
+  }
+
+  _restoreRate(video) {
+    this._driftSince?.delete(video);
+    const orig = this._trim.get(video);
+    if (orig === undefined) return;
+    video.playbackRate = orig;
+    this._trim.delete(video);
+  }
+
+  _restoreRates() {
+    this._driftSince=new WeakMap();
+    for (const [video,rate] of this._trim) video.playbackRate=rate;
+    this._trim.clear();
+  }
+
+  _fineSync(video,master,action,now) {
+    if (video.muted !== true || this.benchmarkActive) {
+      this._restoreRate(video);
+      return;
+    }
+    const delta=master.currentTime-video.currentTime;
+    const active=this._trim.has(video);
+    const eligible=action==='none' && !video.paused && !video.seeking &&
+      !video.ended && video.readyState>=3 && master.readyState>=3 &&
+      master.playbackRate===1 && Number.isFinite(video.duration) &&
+      Number.isFinite(delta) && Math.abs(delta)<=.12;
+    if(active && (!eligible || Math.abs(delta)<.012)) {
+      video.playbackRate=this._trim.get(video);
+      this._trim.delete(video);
+      this._driftSince.delete(video);
+      return;
+    }
+    if(!eligible || (!active && (video.playbackRate!==1 || Math.abs(delta)<.025))) {
+      this._driftSince?.delete(video);
+      return;
+    }
+    this._driftSince ??= new WeakMap();
+    if(!this._driftSince.has(video)) this._driftSince.set(video,now);
+    if(now-this._driftSince.get(video)<350) return;
+    if(!active) this._trim.set(video,video.playbackRate);
+    const rate=delta>0?1.025:.975;
+    if(video.playbackRate!==rate) video.playbackRate=rate;
+  }
+
+  _tick(fallback = false){
     this._raf=0;
+    if (this._pendingStarts.length) return;
     const master=this._master();
-    if(!master||master.paused||master.ended){this._renderControls();return;}
+    if(!master||master.paused||master.ended){this._restoreRates();this._renderControls();return;}
+    if (fallback && !master.seeking) this.onFrameStall?.();
     const t=master.currentTime;
     if(!master.seeking && this.videos.length>1){
       const now=performance.now();
       for(const v of this.videos){
         if(v===master||v._isLive||v.error||this._blocked.has(v))continue;
         const action=followerAction(t,v.duration,v.currentTime,v.paused,v.seeking);
+        this._fineSync(v,master,action,now);
         if(action==='hold'){v.pause();v.currentTime=Math.max(0,v.duration-.01);}
         if(action==='resume'){v.currentTime=t;this._start(v);}
         if(action==='align'&&v.readyState>=2&&now>=(this._nextAlign.get(v)||0)){
@@ -251,14 +363,16 @@ export class VideoSync {
 
   _startTick() {
     if (this._raf) return;
-    this._raf = requestAnimationFrame(this._tick);
+    this._raf = requestPlaybackTick(this._tick);
   }
   _stopTick() {
-    if (this._raf) cancelAnimationFrame(this._raf);
+    this._restoreRates();
+    if (this._raf) this._raf();
     this._raf = 0;
   }
 
   _cleanupListeners() {
+    this._restoreRates();
     for (const [el, evt, fn] of this._listeners) el.removeEventListener(evt, fn);
     this._listeners = [];
   }

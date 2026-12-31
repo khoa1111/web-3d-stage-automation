@@ -1,3 +1,4 @@
+import { requestPlaybackTick } from './playbackTick.mjs';
 export function qualityDelta(a, b) {
   const ok = v => Number.isSafeInteger(v) && v >= 0;
   if (!Array.isArray(a) || !Array.isArray(b) || a.length !== 2 || b.length !== 2) return null;
@@ -71,7 +72,7 @@ export function mountBenchmark(sync){
         samples.push(Math.abs(t-short.currentTime)*1000);
       else skipped++;
     }
-    raf=requestAnimationFrame(draw);
+    raf=requestPlaybackTick(draw);
   };
   const result=text=>{
     const li=document.createElement('li');
@@ -79,7 +80,8 @@ export function mountBenchmark(sync){
   };
   const modes=['R10','Trim'];
   function reset(){
-    short.playbackRate=1;sync.pause();sync.trimEnabled=false;cancelAnimationFrame(raf);
+    sync.benchmarkActive = false;
+    short.playbackRate=1;sync.pause();sync.trimEnabled=false;raf?.();
     if (deferredStart) document.removeEventListener('visibilitychange', deferredStart);
     master.removeEventListener('ended', finish, { capture: true });
     deferredStart = null;
@@ -105,6 +107,7 @@ export function mountBenchmark(sync){
     status.textContent='Loop '+(loop+1)+' / 6 · '+modes[loop%2];
   }
   sync.pause();sync.seek(0);sync.trimEnabled=false;
+  sync.benchmarkActive = true;
   document.body.append(panel);panel.showModal();
   panel.querySelector('button').onclick=()=>panel.close();
   panel.onclose=()=>{reset();panel.remove();};

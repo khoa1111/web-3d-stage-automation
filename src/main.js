@@ -408,6 +408,12 @@ function openMapledMenu(groupName, anchorEl) {
 import {VideoSync} from './videoSync.mjs';
 const videoSync = new VideoSync(editor,$,formatTime);
 
+videoSync.onFrameStall = () => {
+  if (viewer._active) viewer.drawDelayedFrame();
+  else if (editor.getVideo()) editor.render(true);
+};
+document.addEventListener('visibilitychange', () => videoSync.visibilityChanged(document.hidden));
+
 // Scene system: each scene stores the per-group media map. Switching scenes
 // swaps the editor's media, so refresh the video sync and the 3D overlay.
 const scenes = new SceneManager(editor, {

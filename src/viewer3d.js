@@ -127,6 +127,22 @@ export class Viewer3D extends EventTarget {
     this._videoTextures.delete(tex);
   }
 
+  // A visible tab can have both RAF and video callbacks throttled.
+  drawDelayedFrame() {
+    if (!this._active || document.hidden) return;
+    let ready = false;
+    for (const tex of this._videoTextures.keys()) {
+      const v = tex.image;
+      if (!v || v.paused || v.ended || v.seeking || v.readyState < 2) continue;
+      tex.needsUpdate = true;
+      ready = true;
+    }
+    if (!ready) return;
+    if (this._rafId) cancelAnimationFrame(this._rafId);
+    this._needsRender = true;
+    this._loop();
+  }
+
   _needsVideoPolling() {
     for (const [tex,stop] of this._videoTextures) {
       if (stop) continue;

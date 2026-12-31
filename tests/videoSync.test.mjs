@@ -146,3 +146,73 @@ test('transport tracks finite, mixed, live and unknown-duration groups', () => {
   assert.equal(nodes['#vid-time'].textContent,'2 / 5');
   assert.equal(nodes['#vid-seek'].value,'400');
 });
+test('timeline can address the last frame and review points within 5ms',()=>{
+ const {s,a}=setup();
+ for(const duration of [90.325,300,3600]){
+   a.duration=duration;
+   for(const t of [0,10,35,60,duration-.04,duration]){
+     a.currentTime=t;s._renderControls();
+     const {value,step}=s._dom.seek;
+     assert.ok(Number(step)*duration/1000<=.010001);
+     assert.ok(Math.abs(Number(value)/1000*duration-t)<=.005001);
+   }
+ }
+});
+
+test('return restores suspended clock and immediately corrects drift',()=>{
+  const {s,a,b,live}=setup();
+  s.play(); a.currentTime=1; s._tick();
+  s.visibilityChanged(true); a.pause(); live.pause(); a.currentTime=2;
+  s.visibilityChanged(false); s._tick();
+  assert.equal(a.paused,false); assert.equal(b.currentTime,2); assert.ok(live.paused);
+});
+test('explicit pause while hidden survives return',()=>{
+  const {s,a,b}=setup();
+  s.play(); s.visibilityChanged(true); s.pause(); s.visibilityChanged(false);
+  assert.ok(a.paused && b.paused);
+});
+for(const offset of [-.054,.054])test('persistent drift trims then restores '+offset,()=>{
+ const {s,a,b}=setup();
+ b.muted=true; s.play(); a.currentTime=1;b.currentTime=1+offset;
+ a.playbackRate=b.playbackRate=1;
+ s._fineSync(b,a,'none',0);assert.equal(b.playbackRate,1);
+ s._fineSync(b,a,'none',351);assert.equal(b.playbackRate,offset>0?.975:1.025);
+ b.currentTime=1.005;s._fineSync(b,a,'none',500);assert.equal(b.playbackRate,1);
+ b.currentTime=1+offset;s._fineSync(b,a,'none',600);s._fineSync(b,a,'none',1000);
+ s.pause();assert.equal(b.playbackRate,1);
+});
+for (const operation of ['start','pause','seek','unmute','refresh','repeat','hide','mixed benchmark','unknown','unmuted','both audio','both silent']) {
+  test('mixed audio startup ' + operation, t => {
+    const {s,a,b}=setup();
+    s.editor=new EventTarget();
+    s.editor.groupsWithState=()=>[[0,{image:a}],[1,{image:b}]];
+    const x=new VideoSync(s.editor,()=>({classList:{toggle(){},add(){},remove(){}},addEventListener(){}}),String);
+    x.refresh();
+    t.mock.timers.enable({apis:['setTimeout']});
+    a.muted=operation!=='unmuted'; b.muted=true;
+    a.webkitAudioDecodedByteCount=operation==='both audio'?100:0;
+    b.webkitAudioDecodedByteCount=operation==='both silent'?0:123;
+    if(operation==='unknown')delete b.webkitAudioDecodedByteCount;
+    x.benchmarkActive=operation==='mixed benchmark';
+    x.play();
+    assert.equal(b.paused,false);
+    if(['mixed benchmark','unknown','unmuted','both audio','both silent'].includes(operation)){
+      assert.equal(a.paused,false);
+      x.pause();return;
+    }
+    assert.equal(a.paused,true);
+    t.mock.timers.tick(10);
+    if(operation==='pause')x.pause();
+    if(operation==='seek')x.seek(1);
+    if(operation==='unmute')s.editor.dispatchEvent(new CustomEvent('before-video-unmute',{detail:a}));
+    if(operation==='refresh'){s.editor.groupsWithState=()=>[[1,{image:b}]];x.refresh();}
+    if(operation==='repeat')x.play();
+    if(operation==='hide')x.visibilityChanged(true);
+    if(operation==='start')assert.equal(a.paused,true);
+    if(['seek','unmute','hide'].includes(operation))assert.equal(a.paused,false);
+    t.mock.timers.tick(25);
+    assert.equal(a.paused,['pause','refresh'].includes(operation));
+    if(operation==='seek')assert.equal(a.currentTime,1);
+    x.pause();
+  });
+}
