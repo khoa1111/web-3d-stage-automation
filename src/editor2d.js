@@ -93,8 +93,8 @@ export class Editor2D extends EventTarget {
     ledManager.on('change', () => {
       if (this._pendingImports.size) {
         const groups = ledManager.listGroups();
-        for (const key of this._pendingImports.keys()) {
-          if (key && !groups.includes(key)) this._pendingImports.delete(key);
+        for (const [key, request] of this._pendingImports) {
+          if (request.requiresGroup && !groups.includes(key)) this._pendingImports.delete(key);
         }
       }
       this.render();
@@ -348,16 +348,25 @@ export class Editor2D extends EventTarget {
   }
 
   // Decode can finish after selection changes. Each group owns its latest request.
-  beginMapledImport() {
-    const key = this._activeKey();
-    const token = Symbol();
+  beginMapledImport(target) {
+    const key = target ?? this._activeKey();
+    // An explicit empty target means the ungrouped LEDs in a batch. A
+    // standalone file can also be loaded before any LEDs have been created.
+    const token = { requiresGroup: target != null || key !== '' };
     this._pendingImports.set(key, token);
     const current = () => this._pendingImports.get(key) === token;
     const finish = () => { if (current()) this._pendingImports.delete(key); };
     return { key, current, finish };
   }
 
-  cancelMapledImports() { this._pendingImports.clear(); }
+  // A round trip back to the same scene can reuse the same media map.
+  // A dialog opened before the swap must still expire.
+  captureMapledContext() {
+    const imports = this._pendingImports;
+    return () => this._pendingImports === imports;
+  }
+
+  cancelMapledImports() { this._pendingImports = new Map(); }
 
   // streamInfo = { url, kind } for re-attachable live sources (a stream URL or a
   // WebRTC/WHEP endpoint). Persisted in the project so a shared link reconnects
