@@ -91,7 +91,7 @@ export class VideoSync {
 
     // A removed clock may promote a previously failed follower.
     const newMaster = this._master();
-    if (this._running && newMaster && (this._failedSeeks.has(newMaster) || this._blocked.has(newMaster))) {
+    if (this._running && newMaster && (newMaster.error || this._failedSeeks.has(newMaster) || this._blocked.has(newMaster))) {
       this._abortFollowers();
     }
 
@@ -105,6 +105,7 @@ export class VideoSync {
     // Wire per-video listeners so the play/pause icon and seek bar reflect state.
     for (const v of this.videos) {
       const onState = event => {
+        if (event.type === 'error') return this._mediaFailure(v);
         if (event.type === 'seeked') this._recordSeek(v);
         if(event.type==='play' && v===this._master()&&!v.paused){this._running=true;this._startTick();}
         if(event.type==='ended' && v===this._master() && v.ended && this._running){
@@ -112,6 +113,7 @@ export class VideoSync {
         }
         this._renderControls();
       };
+      v.addEventListener('error',    onState); this._listeners.push([v, 'error', onState]);
       v.addEventListener('play',     onState); this._listeners.push([v, 'play', onState]);
       v.addEventListener('pause',    onState); this._listeners.push([v, 'pause', onState]);
       v.addEventListener('ended',    onState); this._listeners.push([v, 'ended', onState]);
@@ -160,7 +162,21 @@ export class VideoSync {
     }
   }
 
+  // A decode error may arrive long after the play promise has resolved.
+  _mediaFailure(v) {
+    if (v._isLive || !v.error || !this.videos.includes(v)) return;
+    if (this._master() === v) {
+      this._abortFollowers();
+      return;
+    }
+    if (!v.paused) v.pause();
+    this._samples.delete(v);
+    this._restoreRate(v);
+    this._renderControls();
+  }
+
   _start(v) {
+    if (!v._isLive && v.error) return;
     if (!v.paused || this._blocked.has(v) || this._failedSeeks.has(v)) return;
     const attempt = this._blocked;
     v.play().catch(err => {
@@ -209,6 +225,7 @@ export class VideoSync {
     clearTimeout(this._startTimer); this._startTimer = null;
     const pending = this._pendingStarts.splice(0);
     if (!run || !this._running) return;
+    if (this._master()?.error) return this._abortFollowers();
     pending.filter(v => this.videos.includes(v)).forEach(v => this._start(v));
     this._startTick();
   }
@@ -225,16 +242,21 @@ export class VideoSync {
     this._blocked = new WeakSet();
     this._running=timeline.length>0;
     const master=this._master();
+    if (master?.error) {
+      this._abortFollowers();
+      for (const v of this._live()) this._start(v);
+      return;
+    }
     if (master && (master.ended || master.currentTime >= master.duration)) {
       if (this.seek(0) === false) return;
     }
     const t=this.currentTime();
     const clips=[];
     for(const v of timeline){
-      if (this._failedSeeks.has(v)) continue;
+      if (v.error || this._failedSeeks.has(v)) continue;
       if (t >= v.duration) {
         v.pause();
-        if (v !== master && !v.error && !v.seeking && Number.isFinite(v.duration) && v.duration > 0) {
+        if (v !== master && !v.seeking && Number.isFinite(v.duration) && v.duration > 0) {
           const target = holdTime(v.duration);
           if (v.currentTime < target - 1e-6) this._seekFollower(v, target);
         }
@@ -277,6 +299,10 @@ export class VideoSync {
     if (!Number.isFinite(time)) return;
     const t = Math.max(0, Math.min(this.duration(), time));
     const master = this._master();
+    if (master?.error) {
+      this._abortFollowers();
+      return false;
+    }
     const delayedClock = this._running && this._pendingStarts.includes(master);
     const moving = master && ((!master.paused && !master.ended) || delayedClock);
     // A scrub supersedes the staggered start. Position each clip before starting it.
@@ -293,7 +319,7 @@ export class VideoSync {
       }
     }
     for (const v of this._timeline()) {
-      if (v === master) continue;
+      if (v === master || v.error) continue;
       if (!Number.isFinite(v.duration) || v.duration <= 0) continue;
       if (t >= v.duration) {
         v.pause();
@@ -439,6 +465,7 @@ export class VideoSync {
     this._raf=0;
     if (this._pendingStarts.length) return;
     const master=this._master();
+    if (master?.error) return this._abortFollowers();
     if(!master||master.paused||master.ended){this._restoreRates();this._renderControls();return;}
     if (fallback && !master.seeking) this.onFrameStall?.();
     const t=master.currentTime;

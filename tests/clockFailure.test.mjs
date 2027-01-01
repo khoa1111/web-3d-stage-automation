@@ -79,3 +79,73 @@ test('one loop rewinds each group once even when ended clears only on play',()=>
   }
   s.pause();
 });
+
+for (const mode of ['playing','delayed master','delayed follower','tick','promoted','before play','scrub','loop']) {
+  test('fatal clock error stops finite playback only: '+mode, () => {
+    const a=new Clip(30), b=new Clip(20), c=new Clip(10), live=new Clip(Infinity);
+    live._isLive=true;
+    const clips=[a,b,c,live];
+    const ctrl=()=>({classList:{add(){},remove(){},toggle(){}},addEventListener(){}});
+    const s=new VideoSync({groupsWithState:()=>clips.map((image,i)=>[i,{image}])},ctrl,String);
+    s.refresh();
+    if(mode.startsWith('delayed')){
+      const [silent,audio]=mode==='delayed master'?[a,b]:[b,a];
+      silent.webkitAudioDecodedByteCount=0; silent.muted=true;
+      audio.webkitAudioDecodedByteCount=100;
+    }
+    if(mode==='before play') { live.play(); a.error={code:3}; }
+    s.play();
+    if(mode.startsWith('delayed'))assert.equal(s._pendingStarts.length,1);
+    const clock=mode==='promoted'?b:a;
+    clock.error={code:3};
+    if(mode==='promoted'){clips.shift();a.pause();s.refresh();}
+    else if(mode==='tick')s._tick();
+    else if(mode==='scrub')s.seek(5);
+    else if(mode==='loop'){a.ended=a.paused=true;a.dispatchEvent(new Event('ended'));}
+    else if(mode!=='before play')clock.dispatchEvent(new Event('error'));
+    assert.ok(a.paused&&b.paused&&c.paused&&!s._running&&!s._raf);
+    assert.ok(!live.paused);
+    assert.equal(s._pendingStarts.length,0);
+    assert.equal(c.currentTime,0);
+    delete clock.error;
+    clock.ended=false;
+    s.play(); s._flushStarts(true);
+    assert.ok(s._running&&!clock.paused&&!c.paused);
+    s.pause();
+  });
+}
+
+test('failed follower stays isolated through seek, loop and retry; stale errors ignored',()=>{
+  const a=new Clip(30),b=new Clip(20),c=new Clip(10),live=new Clip(Infinity);
+  live._isLive=true;
+  const clips=[a,b,c,live];
+  const ctrl=()=>({classList:{add(){},remove(){},toggle(){}},addEventListener(){}});
+  const s=new VideoSync({groupsWithState:()=>clips.map((image,i)=>[i,{image}])},ctrl,String);
+  s.refresh();s.play();
+  b.playbackRate=1.02;s._trim.set(b,1);
+  b.error={code:3};b.dispatchEvent(new Event('error'));
+  assert.equal(b.playbackRate,1);assert.ok(b.paused);
+  a.dispatchEvent(new Event('error'));
+  live.error={code:3};live.dispatchEvent(new Event('error'));
+  assert.ok(!a.paused&&!c.paused&&!live.paused&&s._running);
+  s.seek(2);assert.equal(b.currentTime,0);assert.equal(c.currentTime,2);
+  a.ended=a.paused=true;a.dispatchEvent(new Event('ended'));
+  assert.ok(b.paused&&!c.paused&&!a.paused);
+  delete b.error; s.play();assert.ok(!b.paused);
+  clips.shift();a.pause();s.refresh();a.error={code:3};a.dispatchEvent(new Event('error'));
+  assert.ok(!b.paused&&!c.paused&&s._running);
+  s.pause();
+});
+
+test('a pending follower cannot start after clock failure while the error event is queued',()=>{
+  const a=new Clip(30), b=new Clip(15);
+  a.webkitAudioDecodedByteCount=100;
+  b.webkitAudioDecodedByteCount=0;b.muted=true;
+  const ctrl=()=>({classList:{add(){},remove(){},toggle(){}},addEventListener(){}});
+  const s=new VideoSync({groupsWithState:()=>[[0,{image:a}],[1,{image:b}]]},ctrl,String);
+  s.refresh();s.play();
+  assert.ok(!a.paused&&b.paused&&s._pendingStarts.length===1);
+  a.error={code:3};
+  s._flushStarts(true);
+  assert.ok(a.paused&&b.paused&&!s._running&&!s._raf);
+});
