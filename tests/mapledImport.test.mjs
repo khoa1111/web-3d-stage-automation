@@ -227,3 +227,80 @@ test('extension inference needs a real suffix and never overrides declared non-i
   const image=new File([],'a',{type:'image/png'});
   assert.equal(mapledImageSource(image),image);
 });
+
+for(const delay of ['permission','prepare'])for(const op of ['scene','forget','newer','replace','model','error','success']){
+  test('camera '+delay+' / '+op,async()=>{
+    const {importMapledCamera}=await import('../src/mapledImport.mjs');
+    const {editor,group}=setup();
+    const stops=[0,0];
+    const stream={getTracks:()=>[
+      {stop(){stops[0]++;throw Error('already ended')}},
+      {stop(){stops[1]++}}
+    ]};
+    let release, pending, newer, prepared=0, applied=0;
+    const gate=new Promise(r=>{release=r});
+    const waiting=new Promise(r=>{pending=r});
+    const video=new Video();
+    video.pause=()=>{video.paused=true};
+    const result=importMapledCamera(editor,'wing',async()=>{
+      if(delay==='permission'){pending();await gate}
+      return stream;
+    },async input=>{
+      prepared++;
+      if(delay==='prepare'){pending();await gate}
+      if(op==='error')throw Error('cannot attach');
+      video.srcObject=input;
+      video.paused=false;
+      return video;
+    },v=>{
+      applied++;
+      editor.setMapledImage(v,null,null,false,'wing');
+    });
+    // Reject quickly if the helper failed before reaching the gate.
+    await Promise.race([waiting,result]);
+    if(op==='scene')editor.setGroupsMap(new Map());
+    if(op==='forget')editor.forgetGroup('wing');
+    if(op==='newer')newer=editor.beginMapledImport('wing');
+    if(op==='replace')editor.setMapledImage(image(),{name:'file'},null,false,'wing');
+    if(op==='model')editor.cancelMapledImports();
+    release();
+    if(op==='error')await assert.rejects(result,/cannot attach/);
+    else assert.equal(await result,op==='success'?video:null);
+    assert.equal(applied,op==='success'?1:0);
+    if(op==='success'){
+      assert.equal(group('wing').image,video);
+      assert.equal(video.srcObject,stream);
+      assert.deepEqual(stops,[0,0]);
+      editor.forgetGroup('wing');
+    }else if(delay==='permission'&&op!=='error')assert.equal(prepared,0);
+    assert.deepEqual(stops,[1,1]);
+    assert.ok(!video.srcObject);
+    if(op==='replace')assert.equal(group('wing')._sourceFile.name,'file');
+    if(newer){assert.ok(newer.current());newer.finish()}
+    assert.equal(editor._pendingImports.size,0);
+  });
+}
+
+test('camera permission rejection leaves current media untouched and allows retry',async()=>{
+  const {importMapledCamera}=await import('../src/mapledImport.mjs');
+  const {editor,group}=setup();
+  editor.setMapledImage(image(),{name:'keep'});
+  const error=new Error('declined');
+  await assert.rejects(importMapledCamera(editor,'',async()=>{throw error}),error);
+  assert.equal(group()._sourceFile.name,'keep');
+  assert.equal(editor._pendingImports.size,0);
+});
+
+test('camera attachment failure releases all tracks even if pause throws',async()=>{
+  const {importMapledCamera}=await import('../src/mapledImport.mjs');
+  const {editor}=setup();
+  let stops=0;
+  const stream={getTracks:()=>[{stop:()=>stops++}]};
+  const video={srcObject:stream,pause(){throw Error('detached')}};
+  const error=new Error('apply failed');
+  await assert.rejects(importMapledCamera(editor,'wing',async()=>stream,async()=>video,
+    ()=>{throw error}),error);
+  assert.equal(stops,1);
+  assert.equal(video.srcObject,null);
+  assert.equal(editor._pendingImports.size,0);
+});

@@ -3,7 +3,7 @@
 
 import { LedManager } from './ledManager.js';
 import { Viewer3D } from './viewer3d.js';
-import { importMapledFile, isMapledVideo, mapledImageType } from './mapledImport.mjs';
+import { importMapledCamera, importMapledFile, isMapledVideo, mapledImageType } from './mapledImport.mjs';
 import { Editor2D, GROUP_ALL } from './editor2d.js';
 import { UI } from './ui.js';
 import { UndoStack } from './undoStack.js';
@@ -211,25 +211,40 @@ function applyMapledVideo(groupName, video, live, streamInfo = null) {
   toast(t('toast.streamLoaded', { w: video.videoWidth || '?', h: video.videoHeight || '?' }), 'success');
 }
 
-async function attachLiveStream(groupName, stream) {
+async function prepareCameraVideo(stream) {
   const video = document.createElement('video');
-  video.srcObject = stream;
   video.muted = true;
   video.playsInline = true;
   video.autoplay = true;
-  await new Promise((res, rej) => {
-    video.addEventListener('loadedmetadata', res, { once: true });
-    video.addEventListener('error', () => rej(new Error('stream error')), { once: true });
-  });
-  await video.play().catch(() => {});
-  applyMapledVideo(groupName, video, true);
+  let timer;
+  const ready = () => video.play();
+  try {
+    const metadata = new Promise((resolve, reject) => {
+      video.onloadedmetadata = resolve;
+      video.onerror = () => reject(new Error('stream error'));
+    });
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Timed out')), 15000);
+    });
+    video.srcObject = stream;
+    await Promise.race([metadata.then(ready), timeout]);
+    return video;
+  } catch (error) {
+    video.srcObject = null;
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    video.onloadedmetadata = video.onerror = null;
+  }
 }
 
 async function loadMapledFromCamera(groupName) {
   if (!navigator.mediaDevices?.getUserMedia) { toast(t('toast.streamUnsupported'), 'warn'); return; }
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
-    await attachLiveStream(groupName, stream);
+    await importMapledCamera(editor, groupName,
+      () => navigator.mediaDevices.getUserMedia({ video: true, audio: false }),
+      prepareCameraVideo,
+      video => applyMapledVideo(groupName, video, true));
   } catch (err) {
     if (err?.name === 'NotAllowedError') return; // user denied / cancelled
     toast(t('toast.cameraFailed', { err: err.message || err.name }), 'error');

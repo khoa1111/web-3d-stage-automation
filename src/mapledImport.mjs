@@ -75,3 +75,30 @@ export async function importMapledFile(editor, file, restoring, urls, decode = d
     if (url && !urls.includes(url)) URL.revokeObjectURL(url);
   }
 }
+
+export async function importMapledCamera(editor, key, getStream, prepare, apply) {
+  const request = editor.beginMapledImport(key);
+  let stream, video, applying = false, committed = false;
+  try {
+    stream = await getStream();
+    if (!request.current()) return null;
+    video = await prepare(stream);
+    if (!request.current()) return null;
+    applying = true;
+    apply(video);
+    committed = true;
+    return video;
+  } catch (error) {
+    if (!applying && !request.current()) return null;
+    throw error;
+  } finally {
+    request.finish();
+    if (!committed) {
+      if (video) {
+        try { video.pause(); } catch {}
+        try { video.srcObject = null; } catch {}
+      }
+      if (stream) for (const t of stream.getTracks()) try { t.stop(); } catch {}
+    }
+  }
+}
