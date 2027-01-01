@@ -1,3 +1,4 @@
+import { getEventListeners } from 'node:events';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SceneManager } from '../src/scenes.js';
@@ -147,4 +148,65 @@ for(const mode of ['standalone','groups','scenes'])test('protect shared video in
   editor.forgetGroup(mode==='scenes'?'0':'1');
   assert.deepEqual(v.counts(),[1,1,1,1]);
   assert.equal(v.paused,true);
+});
+
+class Picture extends EventTarget { complete=false; naturalWidth=0; naturalHeight=0; }
+function cloneFixture(t){
+  t.mock.timers.enable({apis:['setTimeout']});
+  globalThis.Image=globalThis.HTMLImageElement=Picture;
+  globalThis.document={createElement(){return Object.assign(new Clip(),{readyState:0,videoWidth:0,videoHeight:0,paused:true})}};
+  t.after(()=>{delete globalThis.Image;delete globalThis.HTMLImageElement;delete globalThis.document});
+  const sm=setup(), e=sm.editor;
+  const video=Object.assign(new Clip('blob:file'),{readyState:4,srcObject:null,_pc:null,_hls:null});
+  const art=Object.assign(new Picture(),{src:'data:image/png;base64,AA==',complete:true});
+  sm.setScenes([scene(video,art)]);
+  const changes=[];
+  e.addEventListener('mapled-changed',ev=>changes.push(ev.detail.group));
+  sm.addScene();
+  changes.length=0;
+  const media=[...e.getGroupsMap().values()].map(g=>g.image);
+  assert.notEqual(media[0],video);
+  assert.notEqual(media[1],art);
+  return {sm,e,changes,media};
+}
+
+for(const kind of ['video','image'])for(const op of ['ready','switch','return','replace','forget','error']){
+  test('late '+kind+' on cloned scene after '+op,t=>{
+    const {sm,e,changes,media}=cloneFixture(t);
+    const key=kind==='video'?'0':'1', m=media[+key];
+    const event=kind==='video'?'loadeddata':'load';
+    if(op==='switch'||op==='return')sm.prev();
+    if(op==='return')sm.next();
+    if(op==='replace')e.setMapledImage(null,null,null,false,key);
+    if(op==='forget')e.forgetGroup(key);
+    if(op==='error')m.dispatchEvent(new Event('error'));
+    t.mock.timers.tick(1);changes.length=0;
+    const renders=[];
+    e.render=()=>renders.push(e._mapledNaturalSize(m));
+    Object.assign(m,{complete:true,naturalWidth:640,naturalHeight:320,readyState:2,videoWidth:640,videoHeight:320});
+    m.dispatchEvent(new Event(event));m.dispatchEvent(new Event(event));
+    t.mock.timers.tick(1);
+    const current=op==='ready'||op==='return';
+    assert.deepEqual(changes,current?[key]:[]);
+    assert.deepEqual(renders,current?[{w:640,h:320}]:[]);
+    assert.equal(getEventListeners(m,event).length,0);
+    assert.equal(getEventListeners(m,'error').length,0);
+  });
+}
+
+test('queued callback from a previous visit cannot consume the new listener',t=>{
+  const {sm,changes,media}=cloneFixture(t);
+  const [old]=getEventListeners(media[0],'loadeddata');
+  sm.prev();sm.next();
+  changes.length=0;
+  old();
+  t.mock.timers.tick(1);
+  assert.deepEqual(changes,[]);
+  assert.equal(getEventListeners(media[0],'loadeddata').length,1);
+  media[0].readyState=2;
+  media[0].dispatchEvent(new Event('loadeddata'));
+  t.mock.timers.tick(1);
+  assert.deepEqual(changes,['0']);
+  sm.prev();sm.next();
+  assert.equal(getEventListeners(media[0],'loadeddata').length,0);
 });

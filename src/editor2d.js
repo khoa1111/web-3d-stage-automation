@@ -57,6 +57,7 @@ export class Editor2D extends EventTarget {
     // Per-group mapled state. Key is the group name ('' for ungrouped).
     /** @type {Map<string, { image: any, x:number, y:number, scale:number, opacity:number }>} */
     this._groups = new Map();
+    this._sceneWaiters = new Map();
     this._pendingImports = new Map();
     this.activeGroup = '';
 
@@ -225,6 +226,7 @@ export class Editor2D extends EventTarget {
     this.cancelMapledImports();
     this._cancelMapledDrag();
     this._cancelMapledNotifications();
+    for (const cancel of this._sceneWaiters.values()) cancel();
     this._unbindVideoListeners();
     // Pause EVERY video in the outgoing scene (not just the active group's) so
     // off-screen scenes stop decoding/uploading frames after a swap.
@@ -234,10 +236,38 @@ export class Editor2D extends EventTarget {
       }
     }
     this._groups = map instanceof Map ? map : new Map();
+    for (const [key, group] of this._groups) this._watchSceneMedia(key, group.image);
     this._bindVideoListeners(this.getVideo());
     this._applyAllAudio(); // re-assert master + per-group audio on the new scene
     this.render();
     this.dispatchEvent(new CustomEvent('mapled-changed', { detail: { group: this._activeKey() } }));
+  }
+
+  // A cloned scene can be visible before the new elements have dimensions.
+  // Refresh each panel once, even when its group isn't selected in 2D.
+  _watchSceneMedia(key, media) {
+    const video = media instanceof HTMLVideoElement;
+    const image = typeof HTMLImageElement !== 'undefined' && media instanceof HTMLImageElement;
+    if (!video && !image) return;
+    if (video && (media.readyState >= 2 || media.error)) return;
+    if (image && media.complete) return;
+    const groups = this._groups;
+    const event = video ? 'loadeddata' : 'load';
+    const cancel = () => {
+      media.removeEventListener(event, ready);
+      media.removeEventListener('error', cancel);
+      if (this._sceneWaiters.get(key) === cancel) this._sceneWaiters.delete(key);
+    };
+    const ready = () => {
+      if (this._sceneWaiters.get(key) !== cancel) return;
+      cancel();
+      if (groups !== this._groups || groups.get(key)?.image !== media) return;
+      this.render();
+      this._emitMapledChanged(key);
+    };
+    this._sceneWaiters.set(key, cancel);
+    media.addEventListener(event, ready);
+    media.addEventListener('error', cancel);
   }
 
   // Deep-ish clone of a group-media map: media elements are recreated from the
@@ -249,7 +279,9 @@ export class Editor2D extends EventTarget {
       if (s.image && s.image.src) {
         if (s.image instanceof HTMLVideoElement) {
           const v = document.createElement('video');
-          v.src = s.image.src; v.loop = s.image.loop; v.muted = !s.audioOn; v.playsInline = true; v.crossOrigin = 'anonymous';
+          v.loop = s.image.loop; v.muted = !s.audioOn; v.playsInline = true;
+          v.crossOrigin = 'anonymous';
+          v.src = s.image.src;
           c.image = v;
         } else {
           const img = new Image();
@@ -278,6 +310,7 @@ export class Editor2D extends EventTarget {
     this._cancelMapledImport(name);
     const g = this._groups.get(name);
     if (!g) return;
+    this._sceneWaiters.get(name)?.();
     this._pendingMapledKeys?.delete(name);
     if (name === this.activeGroup) {
       this._cancelMapledDrag();
@@ -405,6 +438,7 @@ export class Editor2D extends EventTarget {
     }
     const g = this._ensureGroup(key);
     const previous = g.image;
+    if (previous !== src) this._sceneWaiters.get(key)?.();
 
     // Save only the current media's source. A camera or cleared group must
     // never carry a file from an earlier assignment into the next project.
