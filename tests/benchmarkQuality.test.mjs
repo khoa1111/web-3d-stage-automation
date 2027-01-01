@@ -147,3 +147,99 @@ test('benchmark owns rate adjustments only until reset',()=>{
   assert.equal(h.sync.benchmarkActive,false);
   h.button.onclick();h.clean();
 });
+
+test('normal clock measurement includes startup, separates holds and respects 40 ms',()=>{
+  const master=new Clip(), follower=new Clip();
+  follower.duration=3;
+  const meter=api.observeClocks(master,follower);
+  assert.equal(meter.report().maxMs,null);
+  for(const [a,b] of [[0,.041],[1,.96],[2,2.04],[3,2.99],[4,2.99]]){
+    master.currentTime=a; follower.currentTime=b; meter.sample();
+  }
+  master.currentTime=2;
+  for(const [key,val] of Object.entries({paused:true,readyState:1,ended:true,seeking:true,error:{},currentTime:NaN,duration:Infinity})){
+    const saved=follower[key];follower[key]=val;meter.sample();follower[key]=saved;
+  }
+  assert.deepEqual(meter.report(),{valid:3,held:2,over40:1,skipped:7,maxMs:41});
+});
+
+function soakHarness(t){
+  const master=new Clip(), follower=new Clip();
+  follower.duration=3;
+  const buttons=[{},{},{}], rows=[], status={};
+  const panel={
+    querySelectorAll:()=>buttons,querySelector:q=>q==='ol'?{append:el=>rows.push(el.textContent)}:status,
+    showModal(){},close(){this.onclose()},remove(){}
+  };
+  const doc=new EventTarget(),canvas=new EventTarget();
+  Object.assign(doc,{hidden:false,createElement:k=>k==='dialog'?panel:{},body:{append(){}}});
+  const prior=globalThis.document;
+  globalThis.document=doc;
+  t.after(()=>{globalThis.document=prior});
+  let now=0;
+  t.mock.method(performance,'now',()=>now);
+  t.mock.method(Date,'now',()=>now);
+  t.mock.timers.enable({apis:['setInterval']});
+  const viewer={renderer:{domElement:canvas},_active:true,_lastFrame:0,setLedOnly(on){this.ledOnly=on},
+    _videoTextures:new Map([[{image:master},null],[{image:follower},null]])};
+  const sync={
+    _master:()=>master,_timeline:()=>[master,follower],
+    seek(time){master.currentTime=follower.currentTime=time},
+    pause(){master.paused=follower.paused=true},play(){master.paused=follower.paused=false}
+  };
+  api.mountSoak(sync,viewer);
+  function step(ms=50){
+    now+=ms;
+    if(!viewer.freeze)viewer._lastFrame=now;
+    const time=now/1000%5;
+    master.currentTime=time;
+    follower.currentTime=Math.min(time,2.99);
+    if(time===0)master.dispatchEvent(new Event('ended'));
+    t.mock.timers.tick(50);
+  }
+  function clean(){
+    assert.equal(getEventListeners(doc,'visibilitychange').length,0);
+    assert.equal(getEventListeners(master,'ended').length,0);
+    assert.equal(getEventListeners(canvas,'webglcontextlost').length,0);
+    assert.ok(master.paused&&follower.paused);
+    assert.equal(sync.benchmarkActive,undefined);
+  }
+  return {buttons,rows,doc,canvas,master,follower,viewer,step,clean,status};
+}
+
+test('two consecutive 900 s virtual runs keep normal playback and separate frame counters',t=>{
+  const h=soakHarness(t);
+  for(let i=0;i<2;i++){
+    h.buttons[i].onclick();
+    h.buttons[1-i].onclick();
+    assert.equal(h.viewer.ledOnly,!!i);
+    for(let n=0;n<17999;n++)h.step();
+    assert.equal(h.rows.length,i);
+    h.master.total+=22500;h.master.dropped+=225;h.follower.total+=13500;
+    h.step();h.clean();
+    assert.match(h.rows[i],/900.00 s · 180 loops · 10800 clock samples · 0 skipped · 7200 held/);
+    assert.match(h.rows[i],/225\/22500.*at least.*24.75 non-dropped frames\/s.*Follower dropped 0\/13500/);
+  }
+});
+
+for(const reason of ['hide','context','close','error','texture','sleep','stall','mode','draw']){
+  test('no 15-minute result after '+reason,t=>{
+    const h=soakHarness(t);
+    h.buttons[0].onclick();
+    if(reason==='hide')h.doc.dispatchEvent(new Event('visibilitychange'));
+    if(reason==='context')h.canvas.dispatchEvent(new Event('webglcontextlost'));
+    if(reason==='close')h.buttons[2].onclick();
+    if(reason==='error')h.follower.error={};
+    if(reason==='texture')h.viewer._videoTextures.clear();
+    if(reason==='mode')h.viewer.ledOnly=true;
+    h.step(reason==='sleep'?2100:50);
+    if(reason==='draw'){h.viewer.freeze=true;for(let i=0;i<45;i++)h.step();}
+    if(reason==='stall'){
+      // Freeze the clock while the observer timer continues.
+      h.master.currentTime=0;
+      Object.defineProperty(h.master,'currentTime',{get:()=>0,set(){}});
+      for(let i=0;i<45;i++)h.step();
+    }
+    h.clean();assert.equal(h.rows.length,0);
+  });
+}

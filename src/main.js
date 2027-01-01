@@ -941,7 +941,7 @@ function enterViewerMode() {
 
 // Start auto-save. If the URL points at a published project (/<slug>), load it;
 // otherwise offer to restore the previous local session.
-const sample09=location.hostname==='stage-preview.felic.studio' && location.pathname==='/' && ['?sample=two-led','?sample=sync','?sample=benchmark'].includes(location.search);
+const sample09=location.hostname==='stage-preview.felic.studio' && location.pathname==='/' && ['?sample=two-led','?sample=sync','?sample=benchmark','?sample=soak'].includes(location.search);
 if(!sample09) sections.startAutoSave();
 const _slug = location.pathname.replace(/^\/+|\/+$/g, '');
 if (_slug && /^[a-z0-9][a-z0-9-]{0,62}$/.test(_slug)) {
@@ -961,6 +961,10 @@ if (_slug && /^[a-z0-9][a-z0-9-]{0,62}$/.test(_slug)) {
         if(location.search==='?sample=benchmark'){
           const {mountBenchmark}=await import('./benchmark.mjs');
           mountBenchmark(videoSync);
+        }else if(location.search==='?sample=soak'){
+          const {mountSoak}=await import('./benchmark.mjs');
+          setMode('3d');
+          mountSoak(videoSync,viewer);
         }else toast('Demo · Auto-save off','success');
       })
       .catch(e=>toast(e.message,'error')).finally(hideLoading);

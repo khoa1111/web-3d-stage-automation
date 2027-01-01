@@ -17,19 +17,22 @@ export function measureDrops(video) {
   };
   const a = snap();
   let cache;
-  return () => {
+  return seconds => {
     if (cache !== undefined) return cache;
     const d = qualityDelta(a, snap());
     cache = d
       ? `dropped ${d.dropped}/${d.total} (${d.percent < 1 && d.percent.toFixed(3) === "1.000" ? "<1" : d.percent.toFixed(3)}%, ${d.percent < 1 ? 'under' : 'at least'} 1%)`
       : 'quality unavailable';
+    if (d && Number.isFinite(seconds) && seconds > 0) {
+      cache += ' · ' + ((d.total - d.dropped) / seconds).toFixed(2) + ' non-dropped frames/s';
+    }
     return cache;
   };
 }
 
 function measurePair(master, short) {
   const [sM, sW] = [measureDrops(master), measureDrops(short)];
-  return () => `Master ${sM()} | Follower ${sW()} (browser counters only)`;
+  return seconds => `Master ${sM(seconds)} | Follower ${sW()} (browser counters only)`;
 }
 
 export function trimRate(delta) {
@@ -133,4 +136,140 @@ export function mountBenchmark(sync){
     endPair = measurePair(master, short);
     sync.play();draw();
   }
+}
+
+export function observeClocks(master, follower) {
+  let valid = 0, skipped = 0, held = 0, over40 = 0, maxMs = null;
+
+  function sample() {
+    const md = master.duration, fd = follower.duration;
+    const mt = master.currentTime, ft = follower.currentTime;
+    if (!Number.isFinite(md) || !Number.isFinite(fd) || fd <= 0 || md < fd ||
+        !Number.isFinite(mt) || mt < 0 || mt > md || master.error || follower.error) {
+      skipped++;
+      return;
+    }
+    if (mt >= fd) {
+      held++;
+      return;
+    }
+    if (
+      !Number.isFinite(ft) || ft < 0 || ft > fd ||
+      master.readyState < 2 ||
+      follower.readyState < 2 ||
+      master.paused ||
+      follower.paused ||
+      master.ended ||
+      follower.ended ||
+      master.seeking ||
+      follower.seeking
+    ) {
+      skipped++;
+      return;
+    }
+    valid++;
+    const d = Math.abs(mt - ft) * 1000;
+    if (d > 40 + 1e-7) over40++;
+    if (maxMs === null || d > maxMs) maxMs = d;
+  }
+
+  function report() {
+    return { valid, skipped, held, over40, maxMs };
+  }
+
+  return { sample, report };
+}
+
+// Dev sample only. Keep normal VideoSync loop, trim and seek corrections enabled.
+export function mountSoak(sync, viewer) {
+  const master = sync._master(), follower = sync._timeline().find(v => v !== master);
+  if (!master || !follower) throw Error('Two video tracks required');
+  const canvas = viewer.renderer.domElement;
+  const panel = document.createElement('dialog');
+  panel.className = 'map-batch';
+  panel.innerHTML = '<h2>15-minute playback check</h2><p>Two synthetic clips · keep this tab visible</p>' +
+    '<p role="status">Choose a 3D view to start.</p><ol></ol>' +
+    '<footer><button>Full stage</button><button>LED only</button><button>Close</button></footer>';
+  const status = panel.querySelector('[role=status]');
+  const [full, led, close] = panel.querySelectorAll('button');
+  let stop;
+  function start(only) {
+    if (stop) return;
+    viewer.setLedOnly(only);
+    const tracked = () => {
+      const sources = [...viewer._videoTextures.keys()].map(t => t.image);
+      return sources.includes(master) && sources.includes(follower);
+    };
+    if (document.hidden || !viewer._active || viewer._contextLost || !Number.isFinite(viewer._lastFrame) ||
+        !!viewer.ledOnly !== only || sync.benchmarkActive ||
+        ![master, follower].every(v => Number.isFinite(v.duration) && v.duration > 0 &&
+          !v.error) || !tracked()) {
+      status.textContent = 'View or video unavailable. Check the sample and retry.';
+      return;
+    }
+    sync.pause();
+    if (sync.seek(0) === false) {
+      status.textContent = 'Cannot rewind the sample.';
+      return;
+    }
+    const clocks = observeClocks(master, follower);
+    const drops = measurePair(master, follower);
+    const label = only ? 'LED only' : 'Full stage';
+    const startTime = performance.now(), wallStart = Date.now();
+    let loops = 0, lastTime = startTime, lastProgress = startTime, previous = 0, lastSecond = -1;
+    const loop = () => { loops++; };
+    const interrupt = () => stop?.('Interrupted');
+    function tick() {
+      const now = performance.now();
+      const elapsed = now - startTime;
+      if (document.hidden || !viewer._active || !!viewer.ledOnly !== only || viewer._contextLost ||
+          sync.benchmarkActive || sync._master() !== master || !sync._timeline().includes(follower) ||
+          master.error || follower.error || now - lastTime > 2000) return interrupt();
+      if (Math.abs(Date.now() - wallStart - elapsed) > 2000) return interrupt();
+      if (now - Math.max(startTime, viewer._lastFrame) > 2000) return stop('3D view stalled');
+      lastTime = now;
+      if (master.currentTime !== previous) lastProgress = now;
+      previous = master.currentTime;
+      if (now - lastProgress > 2000) return stop('Clock stalled');
+      clocks.sample();
+      const sec = Math.floor(elapsed / 1000);
+      if (sec !== lastSecond) {
+        if (!tracked()) return interrupt();
+        lastSecond = sec;
+        status.textContent = label + ' · ' + sec + ' / 900 s · ' + loops + ' loops';
+      }
+      if (elapsed < 900000) return;
+      if (!tracked() || master.paused && !master.ended) return interrupt();
+      const {valid, skipped, held, over40, maxMs} = clocks.report();
+      const row = document.createElement('li');
+      row.textContent = label + ' · ' + (elapsed / 1000).toFixed(2) + ' s · ' + loops + ' loops · ' +
+        valid + ' clock samples · ' + skipped + ' skipped · ' + held + ' held · ' +
+        over40 + ' over 40 ms · peak ' + (valid ? maxMs.toFixed(2) + ' ms' : 'unavailable') +
+        ' · ' + drops(elapsed / 1000);
+      panel.querySelector('ol').append(row);
+      stop(valid && loops ? 'Recorded · media clocks only' : 'Insufficient playback data');
+    }
+    full.disabled = led.disabled = true;
+    const timer = setInterval(tick, 50);
+    stop = reason => {
+      clearInterval(timer);
+      master.removeEventListener('ended', loop);
+      document.removeEventListener('visibilitychange', interrupt);
+      canvas.removeEventListener('webglcontextlost', interrupt);
+      stop = null;
+      sync.pause();
+      full.disabled = led.disabled = false;
+      status.textContent = label + ' · ' + reason;
+    };
+    master.addEventListener('ended', loop);
+    document.addEventListener('visibilitychange', interrupt);
+    canvas.addEventListener('webglcontextlost', interrupt);
+    try { sync.play(); } catch { stop('Could not start'); }
+  }
+  full.onclick = () => start(false);
+  led.onclick = () => start(true);
+  close.onclick = () => panel.close();
+  panel.onclose = () => { stop?.('Closed'); panel.remove(); };
+  document.body.append(panel);
+  panel.showModal();
 }
