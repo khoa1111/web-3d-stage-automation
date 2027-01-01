@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { MapledOverlay3D } from './mapledOverlay3d.js';
 
-import { renderPreview } from './renderPreview.mjs';
+import { bindContextRecovery, renderPreview } from './renderPreview.mjs';
 
 import {followFrames} from './followFrames.mjs';
 
@@ -89,6 +89,7 @@ export class Viewer3D extends EventTarget {
     this._rafId = 0;
     this._needsRender = true;
     this._videoTextures = new Map();
+    bindContextRecovery(this);
     this._kickLoop();
 
     // OrbitControls fires 'change' on every camera tweak — request one frame.
@@ -129,7 +130,7 @@ export class Viewer3D extends EventTarget {
 
   // A visible tab can have both RAF and video callbacks throttled.
   drawDelayedFrame() {
-    if (!this._active || document.hidden) return;
+    if (this._contextLost || !this._active || document.hidden) return;
     let ready = false;
     for (const tex of this._videoTextures.keys()) {
       const v = tex.image;
@@ -162,7 +163,7 @@ export class Viewer3D extends EventTarget {
   }
 
   _kickLoop() {
-    if (this._rafId) return;
+    if (this._contextLost || this._rafId) return;
     this._rafId = requestAnimationFrame(this._loop);
   }
 
@@ -685,6 +686,7 @@ export class Viewer3D extends EventTarget {
   // the Share dialog preview + the admin project thumbnail. Renders one fresh
   // frame first so the capture matches what's on screen.
   captureThumbnail(maxW = 320, maxH = 200) {
+    if (this._contextLost) return null;
     try {
       renderPreview(this.modelRoot, this.ledOnly, () => this.renderer.render(this.scene, this.camera));
       const src = this.renderer.domElement;
@@ -711,7 +713,7 @@ export class Viewer3D extends EventTarget {
   // saves ~16ms/frame regardless of how complex the scene is.
   _loop() {
     this._rafId = 0;
-    if (!this._active) return;
+    if (this._contextLost || !this._active) return;
 
     // OrbitControls.update() applies damping and returns true while the camera
     // is still moving (active drag or residual momentum).
