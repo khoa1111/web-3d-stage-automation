@@ -43,6 +43,7 @@ export class VideoSync {
     this._samples = new WeakMap();
     this._trim = new Map();
     this._pendingStarts = [];
+    this._previousClock = null;
     this._waitingClock = null;
     if (typeof editor?.addEventListener === 'function') {
       editor.addEventListener('before-video-unmute', ({ detail: video }) => {
@@ -81,18 +82,20 @@ export class VideoSync {
       }
     }
     if (vs.length && vs.length === this.videos.length && vs.every((v, i) => this.videos[i] === v)) {
+      if (this._running && this._playbackClock()?.error) return this._abortFollowers();
       this._renderControls();
       if (this._running && this._timeline().length) this._startTick();
       return;
     }
     this._cleanupListeners();
     this.videos = vs;
+    if (!seen.has(this._previousClock)) this._previousClock = null;
     if (this._waitingClock && this._waitingClock !== this._master()) this._waitingClock = null;
     this._flushStarts(true);
     this._running=this._timeline().some(v=>!v.paused&&!v.ended);
 
     // A removed clock may promote a previously failed follower.
-    const newMaster = this._master();
+    const newMaster = this._playbackClock();
     if (this._running && newMaster && (newMaster.error || this._failedSeeks.has(newMaster) || this._blocked.has(newMaster))) {
       this._abortFollowers();
     }
@@ -116,8 +119,13 @@ export class VideoSync {
         }
         if (event.type === 'error') return this._mediaFailure(v);
         if (event.type === 'seeked') this._recordSeek(v);
-        if(event.type==='play' && v===this._master()&&!v.paused){this._running=true;this._startTick();}
+        if (event.type === 'play' && v === this._master() && !v.paused) {
+          this._running = true;
+          if (this._playbackClock()?.error) return this._abortFollowers();
+          this._startTick();
+        }
         if(event.type==='ended' && v===this._master() && v.ended && this._running){
+          if (this._playbackClock()?.error) return this._abortFollowers();
           this._playTimeline();
         }
         this._renderControls();
@@ -157,6 +165,20 @@ export class VideoSync {
     return master;
   }
 
+  // A decode failure can clear duration before the error event arrives.
+  // Keep the last clock for failure handling, but never use its invalid
+  // duration for the timeline UI. refresh() drops detached references.
+  _playbackClock() {
+    const current = this._master();
+    const previous = this._previousClock;
+    if (this._running && previous && previous !== current && !previous._isLive &&
+        (!Number.isFinite(previous.duration) || previous.duration <= 0)) {
+      return previous.error ? previous : current;
+    }
+    this._previousClock = this._running ? current : null;
+    return current;
+  }
+
   currentTime(){return this._master()?.currentTime || 0;}
 
   // A replaced video may reject a seek while other groups still need the clock.
@@ -176,7 +198,7 @@ export class VideoSync {
   // A decode error may arrive long after the play promise has resolved.
   _mediaFailure(v) {
     if (v._isLive || !v.error || !this.videos.includes(v)) return;
-    if (this._master() === v || this._waitingClock === v) {
+    if (this._playbackClock() === v || this._waitingClock === v) {
       this._abortFollowers();
       return;
     }
@@ -218,6 +240,7 @@ export class VideoSync {
     this._waitingClock = null;
     this._flushStarts();
     this._running = false;
+    this._previousClock = null;
     for (const v of this._timeline()) {
       if (!v.paused) v.pause();
     }
@@ -252,12 +275,13 @@ export class VideoSync {
     clearTimeout(this._startTimer); this._startTimer = null;
     const pending = this._pendingStarts.splice(0);
     if (!run || !this._running) return;
-    if (this._master()?.error) return this._abortFollowers();
+    if (this._playbackClock()?.error) return this._abortFollowers();
     pending.filter(v => this.videos.includes(v)).forEach(v => this._start(v));
     this._startTick();
   }
 
   play() {
+    this._previousClock = null;
     this._failedSeeks = new WeakSet();
     this._playTimeline();
   }
@@ -268,7 +292,7 @@ export class VideoSync {
     const timeline = this._timeline();
     this._blocked = new WeakSet();
     this._running=timeline.length>0;
-    const master=this._master();
+    const master=this._playbackClock();
     if (this._waitingClock !== master) this._waitingClock = null;
     if (master?.error) {
       this._abortFollowers();
@@ -301,6 +325,7 @@ export class VideoSync {
   pause() {
     this._flushStarts();
     this._running = false;
+    this._previousClock = null;
     this._stopTick();
     for (const v of this.videos) v.pause();
 
@@ -326,7 +351,7 @@ export class VideoSync {
   seek(time) {
     if (!Number.isFinite(time)) return;
     const t = Math.max(0, Math.min(this.duration(), time));
-    const master = this._master();
+    const master = this._playbackClock();
     if (master?.error) {
       this._abortFollowers();
       return false;
@@ -401,7 +426,8 @@ export class VideoSync {
   }
 
   visibilityChanged(hidden) {
-    const master = this._master();
+    const master = this._playbackClock();
+    if (this._running && master?.error) return this._abortFollowers();
     if (hidden) {
       this._flushStarts(true);
       this._restoreRates();
@@ -492,7 +518,7 @@ export class VideoSync {
   _tick(fallback = false){
     this._raf=0;
     if (this._pendingStarts.length) return;
-    const master=this._master();
+    const master=this._playbackClock();
     if (master?.error || this._waitingClock?.error) return this._abortFollowers();
     if(!master||master.paused||master.ended){this._restoreRates();this._renderControls();return;}
     const recovering = this._waitingClock === master;

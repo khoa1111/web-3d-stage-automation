@@ -149,3 +149,72 @@ test('a pending follower cannot start after clock failure while the error event 
   s._flushStarts(true);
   assert.ok(a.paused&&b.paused&&!s._running&&!s._raf);
 });
+
+function clocks() {
+  const a=new Clip(9), b=new Clip(6), c=new Clip(3), live=new Clip(Infinity);
+  live._isLive=true;
+  const clips=[c,a,b,live];
+  const control=()=>({classList:{add(){},remove(){},toggle(){}},addEventListener(){}});
+  const s=new VideoSync({groupsWithState:()=>clips.map((image,i)=>[i,{image}])},control,String);
+  s.refresh();s.play();
+  return {s,a,b,c,live,clips};
+}
+
+for (const op of ['event','tick','seek','refresh','reorder','late','loop','hide']) {
+  test('lost duration before fatal error without waiting: '+op,()=>{
+    const {s,a,b,c,live,clips}=clocks();
+    a.duration=NaN;
+    if(op==='late')s._tick();
+    a.error={code:3};
+    if(op==='tick')s._tick();
+    else if(op==='seek')s.seek(2);
+    else if(op==='refresh')s.refresh();
+    else if(op==='reorder'){clips.reverse();s.refresh()}
+    else if(op==='loop'){b.paused=b.ended=true;b.dispatchEvent(new Event('ended'))}
+    else if(op==='hide')s.visibilityChanged(true);
+    else a.dispatchEvent(new Event('error'));
+    assert.ok(a.paused&&b.paused&&c.paused&&!s._running&&!s._raf);
+    assert.equal(c.currentTime,0);
+    assert.ok(!live.paused);
+    s.play();
+    assert.ok(a.paused&&!b.paused&&!c.paused&&!live.paused);
+    assert.equal(s._master(),b);
+    s.pause();
+  });
+}
+
+test('detached clock cannot interrupt its replacement after losing duration',()=>{
+  const {s,a,b,c,clips}=clocks();
+  a.duration=NaN;a.error={code:3};
+  clips.splice(clips.indexOf(a),1);
+  s.refresh();
+  a.dispatchEvent(new Event('error'));
+  s._tick();
+  assert.ok(!b.paused&&!c.paused&&s._running);
+  s.pause();
+});
+
+test('new longer source becomes clock when its metadata arrives',()=>{
+  const {s,a,b,c}=clocks();
+  b.duration=12;
+  s._tick();
+  a.duration=NaN;a.error={code:3};a.dispatchEvent(new Event('error'));
+  assert.ok(a.paused&&!b.paused&&!c.paused&&s._running);
+  b.duration=0;b.error={code:3};b.dispatchEvent(new Event('error'));
+  assert.ok(b.paused&&c.paused&&!s._running);
+});
+
+test('native play establishes the clock before the first animation frame',()=>{
+  const {s,a,b,c,live}=clocks();
+  s.pause();
+  for (const clip of [a,b,c,live]) {
+    clip.play();
+    clip.dispatchEvent(new Event('play'));
+  }
+  a.duration=NaN;
+  a.error={code:3};
+  a.dispatchEvent(new Event('error'));
+  assert.ok(a.paused&&b.paused&&c.paused&&!s._running&&!s._raf);
+  assert.ok(!live.paused);
+  s.pause();
+});
