@@ -1,3 +1,4 @@
+import { i18n } from '../src/i18n.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SectionsManager } from '../src/sectionsManager.js';
@@ -339,3 +340,104 @@ test('a genuine decode failure still reports a warning after the fetch hands off
   assert.match(warning.mock.calls[0].arguments[1].message,/bad decode/);
   assert.deepEqual(loads,['two']);
 });
+
+function openFixture(t,lang='en') {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const x=fixture(true), notes=[];
+  const prior=globalThis.document, original=i18n.lang;
+  globalThis.document={
+    getElementById:()=>({appendChild:el=>notes.push([el.className,el.textContent])}),
+    createElement:()=>({dataset:{}})
+  };
+  i18n.lang=lang;
+  t.after(()=>{i18n.lang=original;globalThis.document=prior});
+  t.mock.method(console,'warn',()=>{});
+  x.store.undo={pushSnapshot(){},clear(){}};
+  x.store._apply=()=>{};
+  x.store._currentModelCovers=()=>true;
+  return {...x,notes,open:()=>x.store._applyWithModel(x.snap,'demo.fsp')};
+}
+
+for(const lang of ['vi','en']){
+  for(const phase of ['fetch','body','decode','stream']){
+    test('one partial restore warning for '+phase+' in '+lang,async t=>{
+      const {store,snap,notes,open,scenes,entries,navigation}=openFixture(t,lang);
+      const error=()=>{throw Error('private detail /asset/123')};
+      if(phase==='stream'){
+        snap.scenes[0].groups.wing.streamUrl='https://example.invalid/feed';
+        store._hooks.loadMapledFromUrl=error;
+      }else if(phase==='decode'){
+        const load=store._hooks.loadMapledFromFile;
+        store._hooks.loadMapledFromFile=file=>file.name==='two'?error():load(file);
+      }else{
+        store._fetchAssetWithRetry=async data=>data!==entries[1].data
+          ?{blob:async()=>data}:phase==='body'?{blob:error}:null;
+      }
+      await open();
+      assert.equal(notes.length,1);
+      assert.equal(notes[0][0],'toast warn');
+      assert.match(notes[0][1],lang==='vi'?/cảnh 1/i:/scene 1/i);
+      assert.match(notes[0][1],/wing/);
+      assert.doesNotMatch(notes[0][1],/private|asset|example.invalid/);
+      assert.equal(scenes.scenes[0].groups.get('')._sourceFile.name,'one');
+      assert.equal(scenes.scenes[1].groups.get('')._sourceFile.name,'three');
+      assert.equal(navigation.at(-1),1);
+    });
+  }
+}
+
+test('combine missing files and streams in restore order and reset for the next open',async t=>{
+  const {store,snap,notes,open}=openFixture(t);
+  snap.activeScene=0;
+  snap.scenes[0].groups.stream={streamUrl:'missing'};
+  store._hooks.loadMapledFromUrl=async()=>{throw Error('offline')};
+  const fetch=store._fetchAssetWithRetry;
+  store._fetchAssetWithRetry=async()=>null;
+  await open();
+  assert.equal(notes.length,1);
+  assert.equal(notes[0][0],'toast warn');
+  assert.match(notes[0][1],/4.*scene 2.*Ungrouped/i);
+  store._fetchAssetWithRetry=fetch;
+  delete snap.scenes[0].groups.stream;
+  await open();
+  assert.deepEqual(notes.map(n=>n[0]),['toast warn','toast success']);
+});
+
+test('cancelling after a failed file leaves no warning on the next scene',async t=>{
+  const {store,notes,open,editor}=openFixture(t);
+  let calls=0;
+  store._fetchAssetWithRetry=async()=>{
+    if(++calls===2)editor.setGroupsMap(new Map());
+    return null;
+  };
+  await open();
+  assert.deepEqual(notes,[]);
+});
+
+test('superseding a pending group does not flag a partial restore',async t=>{
+  const {store,editor,open,notes}=openFixture(t);
+  let once=true;
+  store._fetchAssetWithRetry=async data=>{
+    if(once){once=false;editor.setMapledImage({},{name:'manual'},null,false,'wing')}
+    return {blob:async()=>data};
+  };
+  await open();
+  assert.deepEqual(notes.map(n=>n[0]),['toast success']);
+});
+
+for(const result of ['partial','interrupted','model error','ok']){
+  test('shared project reports '+result,async t=>{
+    const {store,snap,notes,editor}=openFixture(t);
+    t.mock.method(console,'error',()=>{});
+    t.mock.method(globalThis,'fetch',async()=>({ok:true,json:async()=>({project:snap})}));
+    if(result==='model error'){
+      snap.assets.model={name:'demo.glb'};
+      store._loadEmbeddedModel=async()=>{throw Error('missing model')};
+    }
+    if(result==='partial')store._fetchAssetWithRetry=async()=>null;
+    if(result==='interrupted')store._fetchAssetWithRetry=async()=>{editor.cancelMapledImports();return null};
+    assert.equal(await store.loadFromServer('demo'),['partial','ok'].includes(result));
+    const expected={'partial':['toast warn'],'interrupted':[],'model error':['toast error'],ok:['toast success']};
+    assert.deepEqual(notes.map(n=>n[0]),expected[result]);
+  });
+}

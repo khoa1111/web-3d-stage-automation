@@ -162,6 +162,7 @@ function importMapledForGroup(groupName) {
 async function loadMapledFile(file, restoring = false) {
   const video = isMapledVideo(file);
   if (!video && !mapledImageType(file)) {
+    if (restoring) throw new Error(t('toast.unsupported'));
     toast(t('toast.unsupported'), 'warn');
     return;
   }
@@ -178,6 +179,7 @@ async function loadMapledFile(file, restoring = false) {
   videoSync.refresh();
   if (video) videoSync.play();
   if (!_viewerMode) setMode('2d');
+  if (restoring) return;
   if (video) {
     toast(t('toast.videoLoaded', { w: media.videoWidth, h: media.videoHeight, time: formatTime(media.duration) }), 'success');
   } else {
@@ -211,7 +213,7 @@ function applyMapledVideo(groupName, video, live, streamInfo = null, restoring =
   videoSync.refresh();
   if (!live) videoSync.play();
   if (!_viewerMode) setMode('2d'); // viewer stays in 3D; the 2D view is hidden
-  toast(t('toast.streamLoaded', { w: video.videoWidth || '?', h: video.videoHeight || '?' }), 'success');
+  if (!restoring) toast(t('toast.streamLoaded', { w: video.videoWidth || '?', h: video.videoHeight || '?' }), 'success');
 }
 
 async function prepareCameraVideo(stream) {
@@ -259,6 +261,7 @@ async function loadMapledFromUrl(groupName, rawUrl, kind, restoring = false) {
     await openMapledStream(editor, groupName, rawUrl, kind, (video, live, info) =>
       applyMapledVideo(groupName, video, live, info, restoring));
   } catch (err) {
+    if (restoring) throw err;
     toast(t('toast.streamFailed', { err: err.message || err.name }), 'error');
   }
 }
