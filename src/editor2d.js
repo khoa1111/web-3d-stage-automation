@@ -94,7 +94,7 @@ export class Editor2D extends EventTarget {
       if (this._pendingImports.size) {
         const groups = ledManager.listGroups();
         for (const [key, request] of this._pendingImports) {
-          if (request.requiresGroup && !groups.includes(key)) this._pendingImports.delete(key);
+          if (request.requiresGroup && !groups.includes(key)) this._cancelMapledImport(key);
         }
       }
       this.render();
@@ -258,7 +258,7 @@ export class Editor2D extends EventTarget {
 
   // Drop a group's mapled state (used when un-grouping or removing the group).
   forgetGroup(name) {
-    this._pendingImports.delete(name);
+    this._cancelMapledImport(name);
     const g = this._groups.get(name);
     if (!g) return;
     this._pendingMapledKeys?.delete(name);
@@ -348,11 +348,18 @@ export class Editor2D extends EventTarget {
   }
 
   // Decode can finish after selection changes. Each group owns its latest request.
-  beginMapledImport(target) {
+  _cancelMapledImport(key) {
+    const token = this._pendingImports.get(key);
+    this._pendingImports.delete(key);
+    token?.cancel?.();
+  }
+
+  beginMapledImport(target, cancel) {
     const key = target ?? this._activeKey();
     // An explicit empty target means the ungrouped LEDs in a batch. A
     // standalone file can also be loaded before any LEDs have been created.
-    const token = { requiresGroup: target != null || key !== '' };
+    const token = { requiresGroup: target != null || key !== '', cancel };
+    this._cancelMapledImport(key);
     this._pendingImports.set(key, token);
     const current = () => this._pendingImports.get(key) === token;
     const finish = () => { if (current()) this._pendingImports.delete(key); };
@@ -366,13 +373,17 @@ export class Editor2D extends EventTarget {
     return () => this._pendingImports === imports;
   }
 
-  cancelMapledImports() { this._pendingImports = new Map(); }
+  cancelMapledImports() {
+    const pending = this._pendingImports;
+    this._pendingImports = new Map();
+    for (const token of pending.values()) token.cancel?.();
+  }
 
   // streamInfo = { url, kind } for re-attachable live sources (a stream URL or a
   // WebRTC/WHEP endpoint). Persisted in the project so a shared link reconnects
   // the live feed. Local files (sourceFile) and capture devices have none.
   setMapledImage(src, sourceFile = null, streamInfo = null, preserveLayout = false, key = this._activeKey()) {
-    this._pendingImports.delete(key);
+    this._cancelMapledImport(key);
     const visible = key === this.activeGroup;
     if (visible) {
       this._cancelMapledDrag();

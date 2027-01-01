@@ -4,6 +4,7 @@
 import { LedManager } from './ledManager.js';
 import { Viewer3D } from './viewer3d.js';
 import { importMapledCamera, importMapledFile, isMapledVideo, mapledImageType } from './mapledImport.mjs';
+import { openMapledStream } from './mapledStream.mjs';
 import { Editor2D, GROUP_ALL } from './editor2d.js';
 import { UI } from './ui.js';
 import { UndoStack } from './undoStack.js';
@@ -35,7 +36,7 @@ const sections = new SectionsManager(ledManager, viewer, editor, undo, {
   getModelFile: () => _currentModelFile,
   loadModelFromFile: (file) => handle3DFile(file, true),
   loadMapledFromFile: (file) => loadMapledFile(file,true),
-  loadMapledFromUrl: (groupName, url, kind) => loadMapledFromUrl(groupName, url, kind),
+  loadMapledFromUrl: (groupName, url, kind) => loadMapledFromUrl(groupName, url, kind, true),
   getScenes: () => scenes, // SceneManager (declared below); read at save/load time
 });
 
@@ -195,16 +196,18 @@ async function loadMapledFile(file, restoring = false) {
 // side effects like auto-switching to the 2D mapping view.
 let _viewerMode = false;
 
-// Common tail: assign a ready <video> to the active group and refresh sync.
+// Common tail: assign a ready <video> to the requested group and refresh sync.
 // streamInfo ({ url, kind }) is set for re-attachable sources (stream URL / WHEP)
 // so the project remembers them; null for local capture devices.
-function applyMapledVideo(groupName, video, live, streamInfo = null) {
+function applyMapledVideo(groupName, video, live, streamInfo = null, restoring = false) {
   if (live) video._isLive = true;
-  editor.setActiveGroup(groupName);
-  const dd = $('#group-active');
-  if (dd) dd.value = groupName;
-  editor.setMapledImage(video, null, streamInfo); // no File → not embedded on save
-  editor.autoFitMapled();
+  editor.setMapledImage(video, null, streamInfo, restoring, groupName);
+  if (!restoring) {
+    editor.autoFitMapled(groupName);
+    editor.setActiveGroup(groupName);
+    const dd = $('#group-active');
+    if (dd) dd.value = groupName;
+  }
   videoSync.refresh();
   if (!live) videoSync.play();
   if (!_viewerMode) setMode('2d'); // viewer stays in 3D; the 2D view is hidden
@@ -251,108 +254,11 @@ async function loadMapledFromCamera(groupName) {
   }
 }
 
-async function loadMapledFromUrl(groupName, rawUrl, kind) {
-  const url = (rawUrl || '').trim();
-  if (!url) return;
-  // WebRTC/WHEP: explicit kind, a webrtc:// scheme, or a MediaMTX-style /whep
-  // path. These are negotiated over a peer connection, not loaded as a src.
-  if (kind === 'whep' || /^webrtc:/i.test(url) || /\/whep\/?(\?|$)/i.test(url)) {
-    return loadMapledFromWhep(groupName, url.replace(/^webrtc:\/\//i, 'https://'));
-  }
-  const video = document.createElement('video');
-  video.crossOrigin = 'anonymous';
-  video.muted = true;
-  video.playsInline = true;
-  video.autoplay = true;
-  video.loop = false;
+async function loadMapledFromUrl(groupName, rawUrl, kind, restoring = false) {
   try {
-    const isHls = /\.m3u8(\?|$)/i.test(url);
-    const nativeHls = video.canPlayType('application/vnd.apple.mpegurl');
-    if (isHls && !nativeHls) {
-      // hls.js for browsers without native HLS (Chrome/Firefox). Lazy-loaded
-      // from CDN to keep the no-build, import-map convention of this project.
-      const Hls = (await import('https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.mjs')).default;
-      if (!Hls.isSupported()) throw new Error('HLS not supported here');
-      const hls = new Hls();
-      hls.loadSource(url);
-      hls.attachMedia(video);
-      video._hls = hls; // keep a reference so it isn't garbage-collected
-    } else {
-      video.src = url;
-    }
-    await new Promise((res, rej) => {
-      video.addEventListener('loadedmetadata', res, { once: true });
-      video.addEventListener('error', () => rej(new Error('Could not open URL')), { once: true });
-      setTimeout(() => rej(new Error('Timed out')), 15000);
-    });
-    await video.play().catch(() => {});
-    // A finite-duration URL (a plain file on a server) behaves like a normal
-    // video, so let the timeline drive it; an endless stream stays "live".
-    const live = !(isFinite(video.duration) && video.duration > 0);
-    applyMapledVideo(groupName, video, live, { url, kind: 'url' });
+    await openMapledStream(editor, groupName, rawUrl, kind, (video, live, info) =>
+      applyMapledVideo(groupName, video, live, info, restoring));
   } catch (err) {
-    toast(t('toast.streamFailed', { err: err.message || err.name }), 'error');
-  }
-}
-
-// ============ WebRTC (WHEP) playback ============
-// Pull a live WebRTC track from a WHEP endpoint (e.g. MediaMTX at
-// http://host:8889/<path>/whep). WHEP is a single SDP offer/answer over HTTP:
-// POST our offer as application/sdp, set the returned answer, attach the track.
-// The resulting <video> flows through the same live-mapled path as everything
-// else, and the URL is persisted so a shared project link reconnects it.
-
-function _iceGatheringComplete(pc, timeoutMs = 2000) {
-  if (pc.iceGatheringState === 'complete') return Promise.resolve();
-  return new Promise((resolve) => {
-    const finish = () => { pc.removeEventListener('icegatheringstatechange', check); resolve(); };
-    const check = () => { if (pc.iceGatheringState === 'complete') finish(); };
-    pc.addEventListener('icegatheringstatechange', check);
-    setTimeout(finish, timeoutMs); // proceed even if a candidate stalls
-  });
-}
-
-async function connectWhep(url) {
-  const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
-  pc.addTransceiver('video', { direction: 'recvonly' });
-  pc.addTransceiver('audio', { direction: 'recvonly' });
-  const stream = new MediaStream();
-  pc.addEventListener('track', (e) => stream.addTrack(e.track));
-
-  await pc.setLocalDescription(await pc.createOffer());
-  await _iceGatheringComplete(pc);
-
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/sdp' },
-    body: pc.localDescription.sdp,
-  });
-  if (!res.ok) throw new Error(`WHEP ${res.status}`);
-  const answer = await res.text();
-  await pc.setRemoteDescription({ type: 'answer', sdp: answer });
-  return { pc, stream };
-}
-
-async function loadMapledFromWhep(groupName, url) {
-  let pc = null;
-  try {
-    const conn = await connectWhep(url);
-    pc = conn.pc;
-    const video = document.createElement('video');
-    video._pc = pc; // kept for GC + torn down by stopLiveStream on replace
-    video.srcObject = conn.stream;
-    video.muted = true;
-    video.playsInline = true;
-    video.autoplay = true;
-    await new Promise((res, rej) => {
-      video.addEventListener('loadedmetadata', res, { once: true });
-      video.addEventListener('error', () => rej(new Error('stream error')), { once: true });
-      setTimeout(() => rej(new Error('Timed out')), 15000);
-    });
-    await video.play().catch(() => {});
-    applyMapledVideo(groupName, video, true, { url, kind: 'whep' });
-  } catch (err) {
-    if (pc) { try { pc.close(); } catch {} }
     toast(t('toast.streamFailed', { err: err.message || err.name }), 'error');
   }
 }

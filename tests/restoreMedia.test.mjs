@@ -163,3 +163,39 @@ test('an interrupted restore cannot clear the newer undo history',async()=>{
   await store._applyWithModel(snap,'synthetic.fsp');
   assert.equal(cleared,false);
 });
+
+for(const phase of ['fetch','earlier stream'])test('do not reconnect over a newer mapLED assignment during '+phase, async()=>{
+  const {editor,store,snap,streams}=fixture(true);
+  snap.scenes[0].groups.aux={streamUrl:'first'};
+  snap.scenes[0].groups.live={streamUrl:'second'};
+  const replace=()=>editor.setMapledImage({}, {name:'newer'},null,false,'live');
+  if(phase==='fetch'){
+    store._fetchAssetWithRetry=async data=>{replace();return {blob:async()=>data}};
+  }else{
+    store._hooks.loadMapledFromUrl=async name=>{streams.push(name);replace()};
+  }
+  await store._restoreScenes(snap);
+  assert.deepEqual(streams,['aux']);
+  assert.equal(editor._pendingImports.size,0);
+});
+
+test('stream restore does not steal an in-flight local import', async()=>{
+  const {editor,store,snap,streams}=fixture(false);
+  snap.scenes[0].groups.live={streamUrl:'late'};
+  const task=store._restoreScenes(snap);
+  const newer=editor.beginMapledImport('live');
+  await task;
+  assert.deepEqual(streams,[]);
+  assert.ok(newer.current());
+  newer.finish();
+  assert.equal(editor._pendingImports.size,0);
+});
+
+test('legacy group with both a stream and a stale file uses the stream once',async()=>{
+  const {store,snap,streams,loads,editor}=fixture(false);
+  snap.scenes[0].groups.wing.streamUrl='https://example.invalid/whep';
+  await store._restoreScenes(snap);
+  assert.deepEqual(streams,['wing']);
+  assert.deepEqual(loads,['one']);
+  assert.equal(editor._pendingImports.size,0);
+});

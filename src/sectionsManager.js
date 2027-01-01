@@ -901,9 +901,20 @@ export class SectionsManager {
     // traversal, or it could switch the editor back to an obsolete project.
     const restoreCurrent = async (media, groups) => {
       const current = this.editor.captureMapledContext();
-      if (!(await this._restoreGroupMedia(media, current)) || !current()) return false;
-      await this._restoreGroupStreams(groups, current);
-      return current();
+      // Reserve streams before the first file fetch. A manual replacement
+      // while a different group loads must take priority over this snapshot.
+      const pending = new Map();
+      try {
+        for (const [name, group] of Object.entries(groups || {})) {
+          if (group.streamUrl) pending.set(name, this.editor.beginMapledImport(name));
+        }
+        const files = media.filter(entry => !pending.has(entry.group));
+        if (!(await this._restoreGroupMedia(files, current)) || !current()) return false;
+        await this._restoreGroupStreams(groups, current, pending);
+        return current();
+      } finally {
+        for (const request of pending.values()) request.finish();
+      }
     };
 
     if (sm) {
@@ -983,14 +994,15 @@ export class SectionsManager {
   }
 
   // Reconnect live streams for the CURRENT (active) scene's groups.
-  async _restoreGroupStreams(groupsSnap, current = this.editor.captureMapledContext()) {
-    for (const [name, g] of Object.entries(groupsSnap || {})) {
+  async _restoreGroupStreams(groupsSnap, current, pending) {
+    for (const [name, request] of pending) {
       if (!current()) return;
-      if (!g.streamUrl) continue;
+      if (!request.current()) continue;
+      const g = groupsSnap[name];
       try {
         this.editor.setActiveGroup(name);
         if (!current()) return;
-        if (this.editor.activeGroup !== name) continue;
+        if (!request.current() || this.editor.activeGroup !== name) continue;
         await this._hooks.loadMapledFromUrl?.(name, g.streamUrl, g.streamKind);
       } catch (e) {
         console.warn(`Could not reconnect stream for group "${name}":`, e);
