@@ -173,6 +173,7 @@ export function observeClocks(master, follower) {
     const d = Math.abs(mt - ft) * 1000;
     if (d > 40 + 1e-7) over40++;
     if (maxMs === null || d > maxMs) maxMs = d;
+    return ft; // Only simultaneous, usable clock samples count as evidence.
   }
 
   function report() {
@@ -273,6 +274,32 @@ export function mountSoak(sync, viewer) {
     const startTime = performance.now(), wallStart = Date.now();
     let lastTime = startTime, lastProgress = startTime, previous = 0, lastSecond = -1;
     const restarts = observeRestarts(master);
+    // A moving master can hide a stalled second LED. Require forward motion
+    // within each completed loop, excluding the shorter clip's final hold.
+    let loop = 0, lastFollower, advanced = false, lastAdvance = startTime;
+    function checkFollower(now) {
+      if (restarts.loops !== loop) {
+        if (!advanced || restarts.loops !== loop + 1) return 'No follower progress';
+        loop = restarts.loops;
+        lastFollower = undefined;
+        advanced = false;
+        lastAdvance = now;
+      }
+      const ft = clocks.sample();
+      if (master.currentTime >= follower.duration) {
+        lastAdvance = now;
+        lastFollower = undefined;
+        return;
+      }
+      if (ft !== undefined) {
+        if (lastFollower !== undefined && ft > lastFollower) {
+          advanced = true;
+          lastAdvance = now;
+        }
+        lastFollower = ft;
+      }
+      if (now - lastAdvance > 2000) return 'Follower stalled';
+    }
     // Partial runs never enter the list of completed measurements.
     const incomplete = reason => {
       const seconds = Math.floor((lastProgress - startTime) / 1000);
@@ -300,7 +327,8 @@ export function mountSoak(sync, viewer) {
       if (master.currentTime !== previous) lastProgress = now;
       previous = master.currentTime;
       if (now - lastProgress > 2000) return incomplete('Clock stalled');
-      clocks.sample();
+      const failure = checkFollower(now);
+      if (failure) return incomplete(failure);
       if (sec !== lastSecond) {
         lastSecond = sec;
         status.textContent = label + ' · ' + sec + ' / 900 s · ' + restarts.loops + ' loops';
@@ -309,6 +337,7 @@ export function mountSoak(sync, viewer) {
       if (!tracked()) return incomplete('Texture detached');
       if (master.paused && !master.ended) return incomplete('Master paused');
       const {valid, skipped, held, over40, maxMs} = clocks.report();
+      if (!valid || !restarts.loops) return incomplete('Insufficient playback data');
       const row = document.createElement('li');
       row.textContent = label + ' · ' + (elapsed / 1000).toFixed(2) + ' s · ' + restarts.loops + ' loops · ' +
         valid + ' clock samples · ' + skipped + ' skipped · ' + held + ' held · ' +
@@ -316,7 +345,7 @@ export function mountSoak(sync, viewer) {
         ' · ' + drops(elapsed / 1000) + ' · ' + restarts.report();
       if (trial) row.textContent += ' · Shortened delays ' + trial.shortened + '/' + trial.eligible;
       panel.querySelector('ol').append(row);
-      stop(valid && restarts.loops ? 'Recorded · media clocks only' : 'Insufficient playback data');
+      stop('Recorded · media clocks only');
     }
     full.disabled = led.disabled = true;
     const timer = setInterval(tick, 50);

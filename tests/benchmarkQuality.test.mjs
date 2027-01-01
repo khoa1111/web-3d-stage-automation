@@ -337,3 +337,76 @@ test('a wall-time rate just below 25 does not round up to target',()=>{
     assert.ok(report(900).includes((frames<22500?'<25':'25.00')+' non-dropped frames/s'));
   }
 });
+
+for(const fault of ['paused','seeking','ended','low readiness','frozen','invalid']){
+  test('a stalled follower after healthy loops makes the soak incomplete: '+fault,t=>{
+    const h=soakHarness(t);
+    h.adaptive.checked=true;
+    h.buttons[1].onclick();
+    for(let i=0;i<205;i++)h.step();
+    if(fault==='low readiness')h.follower.readyState=1;
+    else if(fault==='frozen'||fault==='invalid'){
+      const time=fault==='invalid'?NaN:h.follower.currentTime;
+      Object.defineProperty(h.follower,'currentTime',{get:()=>time,set(){},configurable:true});
+    }else h.follower[fault]=true;
+    for(let i=0;i<42;i++)h.step();
+    assert.match(h.status.textContent,/Incomplete · Follower stalled/);
+    assert.equal(h.rows.length,0);
+    assert.equal(h.sync.loopTrial,undefined);
+    assert.equal(h.adaptive.disabled,false);
+    h.clean();
+  });
+}
+
+test('a rewind cannot stand in for movement in a short clip',t=>{
+  const h=soakHarness(t);
+  h.follower.duration=.6;
+  h.buttons[0].onclick();
+  for(let i=0;i<99;i++)h.step();
+  assert.ok(!h.master.paused);
+  Object.defineProperty(h.follower,'currentTime',{get:()=>.1,set(){},configurable:true});
+  for(let i=0;i<101;i++)h.step();
+  assert.match(h.status.textContent,/Incomplete · No follower progress/);
+  assert.equal(h.rows.length,0);
+  h.clean();
+  delete h.follower.currentTime;
+  h.follower.duration=3;
+  h.buttons[1].onclick();
+  for(let i=0;i<18000;i++)h.step();
+  assert.equal(h.rows.length,1);
+  h.clean();
+});
+
+test('brief follower buffering and long intentional holds are allowed',t=>{
+  const h=soakHarness(t);
+  h.follower.duration=.6;
+  h.buttons[0].onclick();
+  for(let i=1;i<=18000;i++){
+    h.follower.paused=i%100<4||i%100>=12;
+    h.step();
+  }
+  assert.match(h.status.textContent,/Recorded/);
+  assert.equal(h.rows.length,1);
+  h.clean();
+});
+
+test('missing loop evidence cannot enter the completed list',t=>{
+  const h=soakHarness(t);
+  h.buttons[0].onclick();
+  t.mock.method(h.master,'dispatchEvent',()=>true);
+  for(let i=0;i<18000;i++)h.step();
+  assert.equal(h.rows.length,0);
+  assert.match(h.status.textContent,/Insufficient playback data/);
+  h.clean();
+});
+
+test('two loop events between observations leave an unmeasured loop',t=>{
+  const h=soakHarness(t);
+  h.buttons[0].onclick();
+  for(let i=0;i<99;i++)h.step();
+  h.master.dispatchEvent(new Event('ended'));
+  h.step();
+  assert.equal(h.rows.length,0);
+  assert.match(h.status.textContent,/Incomplete · No follower progress/);
+  h.clean();
+});
