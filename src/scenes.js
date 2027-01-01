@@ -12,9 +12,10 @@
 import { Editor2D, stopLiveStream } from './editor2d.js';
 
 export class SceneManager extends EventTarget {
-  constructor(editor, { container, containers, onApply } = {}) {
+  constructor(editor, { container, containers, onApply, mediaUrls = [] } = {}) {
     super();
     this.editor = editor;
+    this.mediaUrls = mediaUrls;
     this.onApply = onApply || (() => {});
     // The HUD is rendered into every container so the scene picker + master
     // audio control are available in both the 3D view and the 2D mapping view.
@@ -62,31 +63,59 @@ export class SceneManager extends EventTarget {
   // Remove a scene entirely (its media is disposed). Keeps at least one scene.
   removeScene(index) {
     if (this.scenes.length <= 1 || index < 0 || index >= this.scenes.length) return false;
-    this._disposeSceneMedia(this.scenes[index]);
-    this.scenes.splice(index, 1);
-    let next = this.current;
-    if (index === this.current) next = Math.max(0, index - 1);
-    else if (index < this.current) next = this.current - 1;
-    this.current = -1; // force re-apply onto the editor
-    this.go(Math.min(next, this.scenes.length - 1), true);
+    const [removed] = this.scenes.splice(index, 1);
+    this._disposeRemovedScenes([removed], this.scenes);
+    if (index === this.current) {
+      this.go(Math.max(0, index - 1), true);
+    } else {
+      // Reapplying the current map would pause playback and cancel its imports.
+      if (index < this.current) this.current--;
+      this._render();
+      this.dispatchEvent(new CustomEvent('scene-changed', {
+        detail: { index: this.current, scene: this.currentScene }
+      }));
+    }
     return true;
   }
 
   // Replace the whole scene list (used when restoring a saved project).
   setScenes(list, activeIndex = 0) {
     if (!Array.isArray(list) || !list.length) return;
+    this._disposeRemovedScenes(this.scenes, list);
     this.scenes = list;
     this.current = -1;
     this.go(Math.min(Math.max(0, activeIndex), list.length - 1), true);
   }
 
-  _disposeSceneMedia(scene) {
-    for (const [, g] of scene.groups) {
-      if (g.image instanceof HTMLVideoElement) {
-        try { g.image.pause(); } catch {}
-        stopLiveStream(g.image);
+  _collectVideos(scenes) {
+    const videos = new Set();
+    for (const scene of scenes) {
+      for (const [, group] of scene.groups) {
+        if (group.image instanceof HTMLVideoElement) videos.add(group.image);
       }
     }
+    return videos;
+  }
+
+  _disposeRemovedScenes(previous, next) {
+    const keep = this._collectVideos(next);
+    for (const video of this._collectVideos(previous)) {
+      if (keep.has(video)) continue;
+      try { video.pause(); } catch {}
+      try { stopLiveStream(video); } catch {}
+      try { video.removeAttribute('src'); video.load(); } catch {}
+    }
+
+    // Cloned scenes have distinct elements pointing to the same object URL.
+    // Only retire URLs created by the local file and batch importers.
+    if (!this.mediaUrls.length) return;
+    const used = new Set([...keep].map(video => video.src));
+    let write = 0;
+    for (const url of this.mediaUrls) {
+      if (used.has(url)) this.mediaUrls[write++] = url;
+      else URL.revokeObjectURL(url);
+    }
+    this.mediaUrls.length = write;
   }
 
   // ---- HUD ----

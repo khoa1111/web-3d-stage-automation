@@ -338,6 +338,7 @@ document.addEventListener('visibilitychange', () => videoSync.visibilityChanged(
 // Scene system: each scene stores the per-group media map. Switching scenes
 // swaps the editor's media, so refresh the video sync and the 3D overlay.
 const scenes = new SceneManager(editor, {
+  mediaUrls: _mapledObjectUrls,
   onApply: () => {
     videoSync.refresh();
     editor.dispatchEvent(new CustomEvent('mapled-changed', { detail: { group: editor.activeGroup } }));
