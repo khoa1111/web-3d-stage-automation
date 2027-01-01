@@ -243,3 +243,31 @@ for(const reason of ['hide','context','close','error','texture','sleep','stall',
     h.clean();assert.equal(h.rows.length,0);
   });
 }
+
+for (const [cause, expected] of [
+  ['visibilitychange', 'Visibility changed'], ['webglcontextlost', 'Context lost'],
+  ['gap', 'Timer gap'], ['error', 'Media error'], ['texture', 'Texture detached']
+]) {
+  test('incomplete soak preserves progress and allows retry after '+cause,t=>{
+    const h=soakHarness(t);
+    h.buttons[0].onclick();
+    for(let i=0;i<125;i++) h.step();
+    const textures=new Map(h.viewer._videoTextures);
+    if(cause==='visibilitychange') h.doc.dispatchEvent(new Event(cause));
+    if(cause==='webglcontextlost') h.canvas.dispatchEvent(new Event(cause));
+    if(cause==='error') h.master.error={};
+    if(cause==='texture') h.viewer._videoTextures.clear();
+    h.step(cause==='gap'?2100:cause==='texture'?750:50);
+    h.clean();
+    assert.equal(h.rows.length,0);
+    assert.equal(h.status.textContent,'Full stage · Incomplete · '+expected+' · 6 s · 1 loop');
+    h.viewer._videoTextures=textures;
+    delete h.master.error;
+    h.buttons[1].onclick();
+    h.step();
+    assert.match(h.status.textContent,/LED only · 0 \/ 900 s · 0 loops/);
+    h.buttons[2].onclick();
+    h.clean();
+    assert.equal(h.rows.length,0);
+  });
+}

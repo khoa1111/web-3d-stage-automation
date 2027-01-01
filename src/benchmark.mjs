@@ -218,28 +218,41 @@ export function mountSoak(sync, viewer) {
     const startTime = performance.now(), wallStart = Date.now();
     let loops = 0, lastTime = startTime, lastProgress = startTime, previous = 0, lastSecond = -1;
     const loop = () => { loops++; };
-    const interrupt = () => stop?.('Interrupted');
+    // Partial runs never enter the list of completed measurements.
+    const incomplete = reason => {
+      const seconds = Math.floor((lastProgress - startTime) / 1000);
+      stop?.('Incomplete · ' + reason + ' · ' + seconds + ' s · ' +
+        loops + (loops === 1 ? ' loop' : ' loops'));
+    };
+    const interrupt = event => incomplete(event.type === 'webglcontextlost'
+      ? 'Context lost' : 'Visibility changed');
     function tick() {
       const now = performance.now();
       const elapsed = now - startTime;
-      if (document.hidden || !viewer._active || !!viewer.ledOnly !== only || viewer._contextLost ||
-          sync.benchmarkActive || sync._master() !== master || !sync._timeline().includes(follower) ||
-          master.error || follower.error || now - lastTime > 2000) return interrupt();
-      if (Math.abs(Date.now() - wallStart - elapsed) > 2000) return interrupt();
-      if (now - Math.max(startTime, viewer._lastFrame) > 2000) return stop('3D view stalled');
+      if (document.hidden) return incomplete('Tab hidden');
+      if (viewer._contextLost) return incomplete('Context lost');
+      if (!viewer._active || !!viewer.ledOnly !== only) return incomplete('View changed');
+      if (sync.benchmarkActive) return incomplete('Benchmark started');
+      if (master.error || follower.error) return incomplete('Media error');
+      if (sync._master() !== master || !sync._timeline().includes(follower))
+        return incomplete('Tracks changed');
+      if (now - lastTime > 2000) return incomplete('Timer gap');
+      if (Math.abs(Date.now() - wallStart - elapsed) > 2000) return incomplete('Wall clock changed');
+      if (now - Math.max(startTime, viewer._lastFrame) > 2000) return incomplete('3D view stalled');
       lastTime = now;
+      const sec = Math.floor(elapsed / 1000);
+      if (sec !== lastSecond && !tracked()) return incomplete('Texture detached');
       if (master.currentTime !== previous) lastProgress = now;
       previous = master.currentTime;
-      if (now - lastProgress > 2000) return stop('Clock stalled');
+      if (now - lastProgress > 2000) return incomplete('Clock stalled');
       clocks.sample();
-      const sec = Math.floor(elapsed / 1000);
       if (sec !== lastSecond) {
-        if (!tracked()) return interrupt();
         lastSecond = sec;
         status.textContent = label + ' · ' + sec + ' / 900 s · ' + loops + ' loops';
       }
       if (elapsed < 900000) return;
-      if (!tracked() || master.paused && !master.ended) return interrupt();
+      if (!tracked()) return incomplete('Texture detached');
+      if (master.paused && !master.ended) return incomplete('Master paused');
       const {valid, skipped, held, over40, maxMs} = clocks.report();
       const row = document.createElement('li');
       row.textContent = label + ' · ' + (elapsed / 1000).toFixed(2) + ' s · ' + loops + ' loops · ' +
