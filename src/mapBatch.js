@@ -1,5 +1,26 @@
 // Dev editor only. Keep a single VideoSync transport and the existing FSP group keys.
 import { isMapledVideo, mapledImageSource } from './mapledImport.mjs';
+import { disposeMapledVideo } from './editor2d.js';
+
+function waitForDecode(el, url, video, fileName, signal) {
+  return new Promise((resolve, reject) => {
+    let tid;
+    const cleanup = () => {
+      clearTimeout(tid);
+      signal.removeEventListener('abort', onAbort);
+      el.onload = el.onloadeddata = el.onerror = null;
+    };
+    const onAbort = () => { cleanup(); reject(signal.reason); };
+    const done = () => { cleanup(); resolve(); };
+    const fail = () => { cleanup(); reject(new Error(fileName)); };
+    if (signal.aborted) return onAbort();
+    signal.addEventListener('abort', onAbort);
+    tid = setTimeout(fail, 30000);
+    if (video) el.onloadeddata = done; else el.onload = done;
+    el.onerror = fail;
+    try { el.src = url; } catch { fail(); }
+  });
+}
 
 function applyBatch({editor, videoSync, urls, rebuild}, pending, targets, master) {
   videoSync.pause();
@@ -34,9 +55,11 @@ export function openMapBatch({editor,ledManager,videoSync,urls,rebuild}) {
   cancel.textContent=t('Hủy','Cancel');apply.textContent=t('Áp dụng','Apply');
   get('label').textContent=t('Nguồn âm thanh','Audio source');sound.setAttribute('aria-label',get('label').textContent);
   let busy=false,files=[],picks=[];
-  cancel.onclick=()=>dialog.close();
-  dialog.oncancel=e=>{if(busy)e.preventDefault()};
-  dialog.onclose=()=>dialog.remove();
+  let active;
+  const cancelBatch = () => active?.abort();
+  cancel.onclick=()=>{ cancelBatch(); dialog.close(); };
+  dialog.oncancel=cancelBatch;
+  dialog.onclose=()=>{ cancelBatch(); dialog.remove(); };
   function check() {
     const ids=picks.map(p=>p.value);
     const problem=!groups.length?t('Tạo nhóm LED trước.','Create LED groups first.'):
@@ -64,19 +87,27 @@ export function openMapBatch({editor,ledManager,videoSync,urls,rebuild}) {
     check();if(apply.disabled)return;
     const targets=picks.map(s=>groups[+s.value]);
     const master=sound.value;
-    busy=true;[input,apply,cancel,sound,...picks].forEach(e=>e.disabled=true);
+    const controller = new AbortController();
+    active = controller;
+    const {signal} = controller;
+    busy=true;[input,apply,sound,...picks].forEach(e=>e.disabled=true);
     const pending=[], reservations=[];
+    const stale = () => Error(t('Nhóm hoặc nguồn đã thay đổi. Mở lại Multi-MapLED.',
+      'Group or source changed. Reopen Multi-MapLED.'));
+    const invalidate = () => controller.abort(stale());
     const ensureCurrent = () => {
+      // close() clears open synchronously, before the queued close event.
+      if (!dialog.open) controller.abort();
+      if (signal.aborted) throw signal.reason;
       const available = ledManager.listGroups();
       if (!sameContext() || targets.some(key => !available.includes(key)) ||
           reservations.some(request => !request.current())) {
-        throw Error(t('Nhóm hoặc nguồn đã thay đổi. Mở lại Multi-MapLED.',
-          'Group or source changed. Reopen Multi-MapLED.'));
+        throw stale();
       }
     };
     try {
       ensureCurrent();
-      for (const key of targets) reservations.push(editor.beginMapledImport(key));
+      for (const key of targets) reservations.push(editor.beginMapledImport(key, invalidate));
       for(const f of files){
         status.textContent=t('Đang kiểm tra ','Checking ')+f.name;
         const video=isMapledVideo(f);
@@ -85,21 +116,26 @@ export function openMapBatch({editor,ledManager,videoSync,urls,rebuild}) {
         const el=video?document.createElement('video'):new Image(),url=URL.createObjectURL(source);
         pending.push({el,url,f,video});
         if(video){el.muted=true;el.playsInline=true;el.preload='auto'}
-        await new Promise((resolve,reject)=>{
-          const done=ok=>{clearTimeout(timer);el.onload=el.onerror=el.onloadeddata=null;ok?resolve():reject(Error(f.name))};
-          const timer=setTimeout(()=>done(false),30000);
-          if(video)el.onloadeddata=()=>done(true);else el.onload=()=>done(true);
-          el.onerror=()=>done(false);el.src=url;
-        });
+        await waitForDecode(el,url,video,f.name,signal);
         ensureCurrent();
       }
+      // setMapledImage cancels pending imports for its target.
+      for (const request of reservations) request.finish();
+      active = null;
       applyBatch({editor, videoSync, urls, rebuild}, pending, targets, master);
       dialog.close();
-    }catch(err){status.textContent=t('Không thể nạp ','Cannot load ')+err.message}
-    finally{
+    } catch(err) {
+      if (dialog.open && err.name !== 'AbortError')
+        status.textContent=t('Không thể nạp ','Cannot load ')+err.message;
+    } finally {
+      active = null;
       for (const request of reservations) request.finish();
-      for(const item of pending)if(!item.applied||!item.video)URL.revokeObjectURL(item.url);
-      busy=false;[input,apply,cancel,sound,...picks].forEach(e=>e.disabled=false);
+      for (const {el,url,video,applied} of pending) {
+        if (video && !applied) disposeMapledVideo(el);
+        if (!video && !applied) el.removeAttribute?.('src');
+        if (!video || !applied) URL.revokeObjectURL(url);
+      }
+      busy=false;[input,apply,sound,...picks].forEach(e=>e.disabled=false);
     }
   };
   document.body.append(dialog);check();dialog.showModal();

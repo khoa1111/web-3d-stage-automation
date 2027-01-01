@@ -12,6 +12,7 @@ class Editor extends Editor2D {
 }
 
 class Element extends EventTarget {
+  disabled = false;
   children = [];
   append(...nodes) { this.children.push(...nodes); }
   add(node) { this.append(node); }
@@ -81,7 +82,7 @@ function fixture(t, useSync=false) {
     const media=decoded[index];
     if(!media)return;
     if(!ok)media.onerror();
-    else (media.onloadeddata ?? media.onload)();
+    else (media.onloadeddata ?? media.onload)?.();
     await Promise.resolve();
   }
   const group=key=>editor.getGroupsMap().get(key);
@@ -283,4 +284,94 @@ test('real VideoSync resets two decoded clips and respects master volume and mut
   x.videoSync.seek(4);
   assert.equal(x.decoded[0].currentTime,4);
   assert.equal(x.decoded[1].currentTime,2.99);
+});
+
+for(const action of ['button','escape','close','before close event','scene','superseded','group removed'])
+for(const index of [0,1]){
+  test('stop pending batch at file '+index+' on '+action,async t=>{
+    t.mock.timers.enable({apis:['setTimeout']});
+    const x=fixture(t);
+    x.select();
+    const done=x.run();
+    if(index)await x.load(0);
+    const el=x.decoded[index];
+    const late=el.onloadeddata ?? el.onload;
+    const editor=x.editor;
+    let replacement;
+    if(action==='button'){
+      assert.equal(x.dialog.buttons[0].disabled,false);
+      x.dialog.buttons[0].onclick();
+    }
+    if(action==='escape'){
+      let blocked=false;
+      x.dialog.oncancel({preventDefault(){blocked=true}});
+      assert.equal(blocked,false);
+      x.dialog.close();
+    }
+    if(action==='close')x.dialog.close();
+    if(action==='before close event'){
+      x.dialog.open=false;
+      late();
+    }
+    if(action==='scene')editor.cancelMapledImports();
+    if(action==='superseded')replacement=editor.beginMapledImport('center');
+    if(action==='group removed'){x.groups.splice(1,1);x.callbacks.change();}
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(editor._pendingImports.size,replacement?1:0);
+    if(replacement){assert.ok(replacement.current());replacement.finish();}
+    assert.deepEqual(x.revoked,index?['blob:1','blob:2']:['blob:1']);
+    assert.equal(el.onloadeddata,null);
+    assert.equal(el.onload,null);
+    assert.equal(el.onerror,null);
+    late();
+    t.mock.timers.tick(30001);
+    await done;
+    assert.equal(x.decoded.length,index+1);
+    assert.equal(x.revoked.length,index+1);
+    assert.deepEqual(x.urls,[]);
+    assert.deepEqual(x.calls,[]);
+    assert.equal(editor.getGroupAudio('floor'),true);
+    assert.equal(editor.activeGroup,'floor');
+  });
+}
+
+test('cancel in the microtask gap after the last video decodes releases both videos',async t=>{
+  const x=fixture(t);
+  x.files[1]={name:'wing.webm',type:'video/webm'};
+  x.select('1');
+  const done=x.run();
+  await x.load(0);
+  const freed=[];
+  for(const el of x.decoded){
+    el.removeAttribute=name=>{if(name==='src')delete el.src};
+    el.load=()=>freed.push(el);
+  }
+  x.decoded[1].onloadeddata();
+  x.dialog.buttons[0].onclick();
+  await done;
+  assert.deepEqual(freed,x.decoded);
+  assert.deepEqual(x.revoked,['blob:1','blob:2']);
+  assert.deepEqual(x.calls,[]);
+  assert.equal(x.editor._pendingImports.size,0);
+});
+
+test('a rejected src assignment releases its handlers and allows a new attempt',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const x=fixture(t);
+  x.select();
+  Object.defineProperty(Video.prototype,'src',{configurable:true,set(){throw Error('unsupported')}});
+  try {await x.run();} finally {delete Video.prototype.src;}
+  const bad=x.decoded[0];
+  assert.equal(bad.onloadeddata,null);
+  assert.equal(bad.onerror,null);
+  assert.deepEqual(x.revoked,['blob:1']);
+  assert.equal(x.editor._pendingImports.size,0);
+  const retry=x.run();
+  await x.load(1);await x.load(2);
+  await retry;
+  t.mock.timers.tick(30001);
+  assert.deepEqual(x.urls,['blob:2']);
+  assert.deepEqual(x.revoked,['blob:1','blob:3']);
+  assert.equal(x.group('center').image,x.decoded[1]);
 });
