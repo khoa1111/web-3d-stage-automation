@@ -3,7 +3,7 @@
 
 import { LedManager } from './ledManager.js';
 import { Viewer3D } from './viewer3d.js';
-import { importMapledFile, isMapledVideo } from './mapledImport.mjs';
+import { importMapledFile, isMapledVideo, mapledImageType } from './mapledImport.mjs';
 import { Editor2D, GROUP_ALL } from './editor2d.js';
 import { UI } from './ui.js';
 import { UndoStack } from './undoStack.js';
@@ -160,7 +160,7 @@ function importMapledForGroup(groupName) {
 
 async function loadMapledFile(file, restoring = false) {
   const video = isMapledVideo(file);
-  if (!video && !file.type.startsWith('image/')) {
+  if (!video && !mapledImageType(file)) {
     toast(t('toast.unsupported'), 'warn');
     return;
   }
@@ -920,7 +920,7 @@ $('#btn-share-project').addEventListener('click', () => sections.openShareDialog
     if (ev !== 'drop') return;
     const f = e.dataTransfer?.files?.[0];
     if (!f) return;
-    if (/\.(png|jpe?g|webp|gif|bmp|mp4|webm|mov|m4v|ogv)$/i.test(f.name) || f.type.startsWith('image/') || f.type.startsWith('video/')) {
+    if (/\.(png|jpe?g|webp|svg|gif|bmp|mp4|webm|mov|m4v|ogv)$/i.test(f.name) || f.type.startsWith('image/') || f.type.startsWith('video/')) {
       loadMapledFile(f);
     } else {
       handle3DFile(f);

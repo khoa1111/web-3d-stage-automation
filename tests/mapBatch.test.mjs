@@ -211,13 +211,14 @@ test('a decode error releases both files, and retry retains the assigned video',
 test('file extension fallback, empty group and named group share one transport',async t=>{
   const x=fixture(t);
   x.files[0]={name:'clip.MP4',type:''};
-  x.files[1]={name:'wing.png',type:''};
+  x.files[1]=new File(['wing'],'wing.png');
   const picks=x.select();
   picks[0].value='3';
   picks[0].onchange();
   const done=x.run();
   await x.load(0);await x.load(1);await done;
   assert.ok(x.sound.children.some(option=>option.value==='0'));
+  assert.equal(URL.createObjectURL.mock.calls[1].arguments[0].type,'image/png');
   assert.equal(x.editor.activeGroup,'');
   assert.equal(x.group('').image.muted,false);
   assert.equal(x.group('wing')._sourceFile,x.files[1]);

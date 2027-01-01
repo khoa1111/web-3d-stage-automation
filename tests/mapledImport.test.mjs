@@ -193,3 +193,37 @@ test('clearing a group never keeps a descriptor, even if a file was passed',()=>
   assert.equal(group()._streamUrl,null);
   assert.equal(group()._streamKind,null);
 });
+
+for(const [name,mime] of [
+  ['a.PNG','image/png'],['a.b.JpG','image/jpeg'],['a.JPEG','image/jpeg'],
+  ['a.webp','image/webp'],['a.svg','image/svg+xml']
+]){
+  test('restore missing MIME for '+name+' without losing the saved file',async t=>{
+    const {editor,urls,group}=setup();
+    const file=new File(['sample'],name);
+    let read;
+    globalThis.FileReader=class {
+      readAsDataURL(blob){read=blob;this.result='data:'+blob.type+';base64,c2FtcGxl';this.onload()}
+    };
+    globalThis.Image=class { set src(v){this.data=v;this.onload()} };
+    t.after(()=>{delete globalThis.FileReader;delete globalThis.Image;});
+    editor.mapled={x:30,y:20,scale:.5};
+    const result=await importMapledFile(editor,file,true,urls);
+    assert.equal(read.type,mime);
+    assert.equal(await read.text(),'sample');
+    assert.equal(result.data,'data:'+mime+';base64,c2FtcGxl');
+    assert.equal(group()._sourceFile,file);
+    assert.equal(file.type,'');
+    assert.deepEqual(editor.mapled,{x:30,y:20,scale:.5});
+  });
+}
+
+test('extension inference needs a real suffix and never overrides declared non-image types',async()=>{
+  const {mapledImageSource}=await import('../src/mapledImport.mjs');
+  for(const name of ['png','design.ai','a.constructor','a.__proto__','photo.png.txt','svg.']){
+    assert.equal(mapledImageSource(new File([],name)),null);
+  }
+  assert.equal(mapledImageSource(new File([],'a.png',{type:'text/plain'})),null);
+  const image=new File([],'a',{type:'image/png'});
+  assert.equal(mapledImageSource(image),image);
+});

@@ -1,5 +1,5 @@
 // Dev editor only. Keep a single VideoSync transport and the existing FSP group keys.
-import { isMapledVideo } from './mapledImport.mjs';
+import { isMapledVideo, mapledImageSource } from './mapledImport.mjs';
 
 function applyBatch({editor, videoSync, urls, rebuild}, pending, targets, master) {
   videoSync.pause();
@@ -80,9 +80,9 @@ export function openMapBatch({editor,ledManager,videoSync,urls,rebuild}) {
       for(const f of files){
         status.textContent=t('Đang kiểm tra ','Checking ')+f.name;
         const video=isMapledVideo(f);
-        if (!video && !f.type.startsWith('image/') &&
-            !(f.type === '' && /\.(png|jpe?g|webp|svg)$/i.test(f.name))) throw Error(f.name);
-        const el=video?document.createElement('video'):new Image(),url=URL.createObjectURL(f);
+        const source = video ? f : mapledImageSource(f);
+        if (!source) throw Error(f.name);
+        const el=video?document.createElement('video'):new Image(),url=URL.createObjectURL(source);
         pending.push({el,url,f,video});
         if(video){el.muted=true;el.playsInline=true;el.preload='auto'}
         await new Promise((resolve,reject)=>{

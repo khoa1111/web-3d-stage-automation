@@ -4,9 +4,29 @@ export function isMapledVideo(file) {
   return file.type.startsWith('video/') || /\.(mp4|webm|mov|m4v|ogv)$/i.test(file.name);
 }
 
+const imageTypes = new Map([
+  ['png', 'image/png'], ['jpg', 'image/jpeg'], ['jpeg', 'image/jpeg'],
+  ['webp', 'image/webp'], ['svg', 'image/svg+xml']
+]);
+
+export function mapledImageType(file) {
+  if (file.type) return file.type.startsWith('image/') ? file.type : null;
+  const ext = /\.([^.]+)$/.exec(file.name)?.[1];
+  return ext ? imageTypes.get(ext.toLowerCase()) ?? null : null;
+}
+
+// Use a typed view for decoding, keeping the original File for project saves.
+export function mapledImageSource(file) {
+  const mime = mapledImageType(file);
+  if (!mime) return null;
+  return file.type ? file : file.slice(0, file.size, mime);
+}
+
 async function decodeFile(file) {
   if (!isMapledVideo(file)) {
-    const src = await readFileAsDataURL(file);
+    const source = mapledImageSource(file);
+    if (!source) throw new Error('Unsupported mapLED image');
+    const src = await readFileAsDataURL(source);
     const img = new Image();
     await new Promise((resolve, reject) => {
       img.onload = resolve;
