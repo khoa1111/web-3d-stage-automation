@@ -1,3 +1,4 @@
+import { getEventListeners } from 'node:events';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Editor2D, GROUP_ALL } from '../src/editor2d.js';
@@ -303,4 +304,121 @@ test('camera attachment failure releases all tracks even if pause throws',async(
   assert.equal(stops,1);
   assert.equal(video.srcObject,null);
   assert.equal(editor._pendingImports.size,0);
+});
+
+function stalledSource(t, phase) {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const state=setup();
+  const video=new Video();
+  video.pause=()=>{video.paused=true};
+  video.removeAttribute=name=>{delete video[name]};
+  video.load=()=>{video.resets=(video.resets||0)+1};
+  globalThis.document={createElement:()=>video};
+  let reader, img;
+  globalThis.FileReader=class {
+    readAsDataURL() {
+      reader=this;
+      if(phase!=='read'){this.result='data:image/png;base64,WA==';this.onload()}
+    }
+    abort(){this.aborted=true;this.onabort?.()}
+  };
+  globalThis.Image=class {
+    constructor(){img=this}
+    removeAttribute(name){delete this[name]}
+  };
+  t.after(()=>{delete globalThis.document;delete globalThis.Image;delete globalThis.FileReader});
+  const revoke=t.mock.method(URL,'revokeObjectURL',()=>{});
+  t.mock.method(URL,'createObjectURL',()=> 'blob:loading');
+  const file=phase==='video'?new File(['x'],'a.mp4'):new File(['x'],'a.png');
+  const original=image();
+  state.editor.setMapledImage(original);
+  const start=()=>importMapledFile(state.editor,file,true,state.urls);
+  function clean(){
+    assert.deepEqual(state.urls,[]);
+    assert.equal(getEventListeners(video,'loadeddata').length,0);
+    assert.equal(getEventListeners(video,'error').length,0);
+    assert.equal(video.src,undefined);
+    assert.equal(img?.src,undefined);
+    for(const item of [reader,img])if(item){
+      assert.equal(item.onload,null);
+      assert.equal(item.onerror,null);
+      assert.equal(item.onabort,null);
+    }
+    if(phase==='read')assert.ok(reader.aborted);
+    if(phase==='video')assert.equal(video.resets,1);
+    assert.deepEqual(revoke.mock.calls.map(c=>c.arguments),phase==='video'?[['blob:loading']]:[]);
+  }
+  return {...state,start,clean,original,video};
+}
+
+for(const phase of ['read','image','video']){
+  for(const op of ['scene','replace','model','forget','newer']){
+    test('abandon stalled '+phase+' immediately on '+op,async t=>{
+      const x=stalledSource(t,phase);
+      const done=x.start();
+      await new Promise(r=>setImmediate(r));
+      let newer;
+      if(op==='scene')x.editor.setGroupsMap(new Map());
+      if(op==='replace')x.editor.setMapledImage(image(),{name:'fresh'});
+      if(op==='model')x.editor.cancelMapledImports();
+      if(op==='forget')x.editor.forgetGroup('');
+      if(op==='newer')newer=x.editor.beginMapledImport();
+      assert.equal(await Promise.race([done,new Promise(r=>setImmediate(()=>r('still pending')))]),null);
+      if(newer){assert.ok(newer.current());newer.finish()}
+      if(op==='replace')assert.equal(x.group()._sourceFile.name,'fresh');
+      t.mock.timers.tick(30001);
+      x.clean();
+      assert.equal(x.editor._pendingImports.size,0);
+    });
+  }
+
+  test('a stalled '+phase+' times out without replacing the current media',async t=>{
+    const x=stalledSource(t,phase);
+    const done=x.start();
+    await new Promise(r=>setImmediate(r));
+    t.mock.timers.tick(29999);
+    assert.equal(x.editor._pendingImports.size,1);
+    t.mock.timers.tick(1);
+    await assert.rejects(Promise.race([done,new Promise(r=>setImmediate(r))]),/Could not read/);
+    assert.equal(x.editor._pendingImports.size,0);
+    assert.equal(x.group().image,x.original);
+    x.clean();
+  });
+}
+
+test('a scene switch immediately after loadeddata releases the decoded video',async t=>{
+  const x=stalledSource(t,'video');
+  const done=x.start();
+  x.video.dispatchEvent(new Event('loadeddata'));
+  x.editor.setGroupsMap(new Map());
+  assert.equal(await done,null);
+  x.clean();
+});
+
+test('a different LED group can finish while a stalled video is superseded',async t=>{
+  const x=stalledSource(t,'video');
+  const first=x.start();
+  x.editor.setActiveGroup('wing');
+  x.editor.setGroupAudio('wing',true);
+  x.editor.setMasterVolume(.45);
+  const wing=new Video();
+  globalThis.document.createElement=()=>wing;
+  t.mock.method(URL,'createObjectURL',()=> 'blob:wing');
+  const next=x.start();
+  x.editor.setActiveGroup('');
+  x.editor.setMapledImage(image(),{name:'replace.png'});
+  wing.dispatchEvent(new Event('loadeddata'));
+  assert.equal(await next,wing);
+  assert.equal(await first,null);
+  t.mock.timers.tick(30001);
+  assert.equal(x.video.resets,1);
+  assert.equal(x.group()._sourceFile.name,'replace.png');
+  assert.equal(x.group('wing').image,wing);
+  assert.equal(wing.src,'blob:wing');
+  assert.equal(wing.volume,.45);
+  assert.equal(wing.muted,false);
+  assert.deepEqual(x.urls,['blob:wing']);
+  assert.equal(getEventListeners(wing,'loadeddata').length,0);
+  assert.equal(getEventListeners(wing,'error').length,0);
+  assert.equal(x.editor._pendingImports.size,0);
 });

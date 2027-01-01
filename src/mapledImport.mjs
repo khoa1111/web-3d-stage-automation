@@ -1,4 +1,4 @@
-import { readFileAsDataURL } from './utils.js';
+import { disposeMapledVideo } from './editor2d.js';
 
 export function isMapledVideo(file) {
   return file.type.startsWith('video/') || /\.(mp4|webm|mov|m4v|ogv)$/i.test(file.name);
@@ -22,18 +22,68 @@ export function mapledImageSource(file) {
   return file.type ? file : file.slice(0, file.size, mime);
 }
 
-async function decodeFile(file) {
+// A stalled read must not block the rest of a project restore. Each step
+// gets the same 30 s limit as one file in the multi-mapLED dialog.
+function waitForSource(target, start, signal, message, video = false) {
+  return new Promise((resolve, reject) => {
+    let timer;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onSignalAbort);
+      if (video) {
+        target.removeEventListener('loadeddata', onLoad);
+        target.removeEventListener('error', onError);
+      } else {
+        target.onload = null;
+        target.onerror = null;
+        target.onabort = null;
+      }
+    };
+
+    const onLoad        = () => { cleanup(); resolve(); };
+    const onError       = () => { cleanup(); reject(new Error(message)); };
+    const onSignalAbort = () => { cleanup(); reject(signal.reason); };
+
+    if (signal.aborted) { reject(signal.reason); return; }
+
+    timer = setTimeout(onError, 30000);
+    signal.addEventListener('abort', onSignalAbort);
+
+    if (video) {
+      target.addEventListener('loadeddata', onLoad);
+      target.addEventListener('error', onError);
+    } else {
+      target.onload  = onLoad;
+      target.onerror = onError;
+      target.onabort = onError;
+    }
+
+    try { start(); } catch (e) { cleanup(); reject(e); }
+  });
+}
+
+async function decodeFile(file, signal) {
   if (!isMapledVideo(file)) {
     const source = mapledImageSource(file);
     if (!source) throw new Error('Unsupported mapLED image');
-    const src = await readFileAsDataURL(source);
+    const reader = new FileReader();
+    try {
+      await waitForSource(reader, () => reader.readAsDataURL(source), signal, 'Could not read image');
+    } catch (error) {
+      reader.abort?.();
+      throw error;
+    }
+    if (signal.aborted) throw signal.reason;
     const img = new Image();
-    await new Promise((resolve, reject) => {
-      img.onload = resolve;
-      img.onerror = () => reject(new Error('Could not read image'));
-      img.src = src;
-    });
-    return { media: img };
+    const discard = () => img.removeAttribute?.('src');
+    try {
+      await waitForSource(img, () => { img.src = reader.result; }, signal, 'Could not read image');
+      return { media: img, discard };
+    } catch (error) {
+      discard();
+      throw error;
+    }
   }
 
   const video = document.createElement('video');
@@ -42,27 +92,31 @@ async function decodeFile(file) {
   video.playsInline = true;
   video.crossOrigin = 'anonymous';
   const url = URL.createObjectURL(file);
+  const discard = () => disposeMapledVideo(video);
   try {
-    await new Promise((resolve, reject) => {
-      video.addEventListener('loadeddata', resolve, { once: true });
-      video.addEventListener('error', () => reject(new Error('Could not read video')), { once: true });
-      video.src = url;
-    });
-    return { media: video, url };
+    await waitForSource(video, () => { video.src = url; }, signal, 'Could not read video', true);
+    return { media: video, url, discard };
   } catch (error) {
+    discard();
     URL.revokeObjectURL(url);
     throw error;
   }
 }
 
 export async function importMapledFile(editor, file, restoring, urls, decode = decodeFile) {
-  const { key, current, finish } = editor.beginMapledImport();
+  const controller = new AbortController();
+  const { key, current, finish } = editor.beginMapledImport(undefined, () => controller.abort());
   let url, applying = false;
   try {
-    let media;
-    ({ media, url } = await decode(file));
-    if (!current()) return null;
+    let media, discard;
+    ({ media, url, discard } = await decode(file, controller.signal));
+    if (!current()) {
+      // The scene can change between the load event and this continuation.
+      discard?.();
+      return null;
+    }
     applying = true;
+    finish();
     editor.setMapledImage(media, file, null, restoring, key);
     if (url) urls.push(url);
     if (!restoring) editor.autoFitMapled(key);
