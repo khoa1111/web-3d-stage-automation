@@ -35,6 +35,12 @@ export function stopLiveStream(el) {
   if (el._hls) { try { el._hls.destroy(); } catch {} el._hls = null; }
 }
 
+export function disposeMapledVideo(video) {
+  try { video.pause(); } catch {}
+  try { stopLiveStream(video); } catch {}
+  try { video.removeAttribute('src'); video.load(); } catch {}
+}
+
 export class Editor2D extends EventTarget {
   constructor(canvas, ledManager) {
     super();
@@ -256,6 +262,17 @@ export class Editor2D extends EventTarget {
     return out;
   }
 
+  // Call after updating the map so shared elements stay alive. The scene
+  // manager also checks inactive scenes and owns local object URLs.
+  _retireVideo(video) {
+    if (!(video instanceof HTMLVideoElement)) return;
+    for (const group of this._groups.values()) {
+      if (group.image === video) return;
+    }
+    if (this.onRetireVideo) this.onRetireVideo(video);
+    else disposeMapledVideo(video);
+  }
+
   // Drop a group's mapled state (used when un-grouping or removing the group).
   forgetGroup(name) {
     this._cancelMapledImport(name);
@@ -266,11 +283,8 @@ export class Editor2D extends EventTarget {
       this._cancelMapledDrag();
       this._unbindVideoListeners();
     }
-    if (g.image instanceof HTMLVideoElement) {
-      try { g.image.pause(); } catch {}
-      stopLiveStream(g.image);
-    }
     this._groups.delete(name);
+    this._retireVideo(g.image);
     this.dispatchEvent(new CustomEvent('mapled-changed', { detail: { group: name } }));
   }
 
@@ -390,15 +404,13 @@ export class Editor2D extends EventTarget {
       this._unbindVideoListeners();
     }
     const g = this._ensureGroup(key);
-    if (g.image instanceof HTMLVideoElement && g.image !== src) {
-      try { g.image.pause(); } catch {}
-      stopLiveStream(g.image);
-    }
+    const previous = g.image;
 
     // Save only the current media's source. A camera or cleared group must
     // never carry a file from an earlier assignment into the next project.
     const srcChanged = src !== g.image || src == null;
     g.image = src;
+    if (src !== previous) this._retireVideo(previous);
     if (srcChanged || sourceFile != null || streamInfo != null) {
       g._sourceFile = src ? sourceFile : null;
       const stream = src && !sourceFile ? streamInfo : null;

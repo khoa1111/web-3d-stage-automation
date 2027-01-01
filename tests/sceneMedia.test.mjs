@@ -96,3 +96,55 @@ for (const removed of [0,2]) test('removing background scene '+removed+' preserv
   request.finish();
   assert.deepEqual((removed===0?a:c).counts(),[1,1,1,1]);
 });
+
+for (const action of ['video','image','clear','forget']) {
+  test('retire last file reference on group '+action,t=>{
+    const revoked=[];
+    t.mock.method(URL,'revokeObjectURL',url=>revoked.push(url));
+    const urls=[], sm=setup(urls), editor=sm.editor;
+    const a=new Clip('blob:a'), b=new Clip('blob:b');
+    editor.setMapledImage(a,null,null,true,'wing');
+    urls.push(a.src,a.src);
+    editor.setMapledImage(a,null,null,true,'wing');
+    assert.deepEqual(a.counts(),[0,0,0,0]);
+    if(action==='forget')editor.forgetGroup('wing');
+    else editor.setMapledImage(action==='video'?b:action==='image'?{}:null,null,null,true,'wing');
+    assert.deepEqual(a.counts(),[1,1,1,1]);
+    assert.deepEqual(revoked,['blob:a']);
+    assert.deepEqual(urls,[]);
+    assert.deepEqual(b.counts(),[0,0,0,0]);
+    if(action==='video')assert.equal(b.src,'blob:b');
+  });
+}
+
+test('a clone in another scene keeps the same URL until both media are gone',t=>{
+  const revoked=[];
+  t.mock.method(URL,'revokeObjectURL',url=>revoked.push(url));
+  const urls=['blob:file'], sm=setup(urls), a=new Clip('blob:file'), b=new Clip('blob:file');
+  sm.setScenes([scene(a),scene(b)]);
+  sm.editor.forgetGroup('0');
+  assert.deepEqual(a.counts(),[1,1,1,1]);
+  assert.deepEqual(revoked,[]);
+  assert.deepEqual(urls,['blob:file']);
+  sm.next();
+  sm.editor.setMapledImage({},null,null,false,'0');
+  assert.deepEqual(revoked,['blob:file']);
+  assert.deepEqual(b.counts(),[1,1,1,1]);
+  assert.deepEqual(urls,[]);
+});
+
+for(const mode of ['standalone','groups','scenes'])test('protect shared video in '+mode,t=>{
+  const v=new Clip('blob:external');
+  const editor=new Editor({getContext(){},parentElement:{}},{on(){},listGroups:()=>[]});
+  const sm=mode==='standalone'?null:new SceneManager(editor,{containers:[]});
+  if(mode==='scenes') sm.setScenes([scene(v),scene(v)]);
+  else editor.setGroupsMap(scene(v,v).groups);
+  v.paused=false;
+  editor.setMapledImage(null,null,null,false,'0');
+  assert.deepEqual(v.counts(),[0,0,0,0]);
+  assert.equal(v.paused,false);
+  if(mode==='scenes')sm.next();
+  editor.forgetGroup(mode==='scenes'?'0':'1');
+  assert.deepEqual(v.counts(),[1,1,1,1]);
+  assert.equal(v.paused,true);
+});

@@ -9,7 +9,7 @@
 // edit the user makes is automatically saved to the current scene. Switching
 // scenes swaps the whole map in/out; "+" clones the current scene's media.
 
-import { Editor2D, stopLiveStream } from './editor2d.js';
+import { Editor2D, disposeMapledVideo } from './editor2d.js';
 
 export class SceneManager extends EventTarget {
   constructor(editor, { container, containers, onApply, mediaUrls = [] } = {}) {
@@ -25,6 +25,7 @@ export class SceneManager extends EventTarget {
     /** @type {Array<{ name: string, groups: Map }>} */
     this.scenes = [{ name: 'Scene 01', groups: editor.getGroupsMap() }];
     this.current = 0;
+    editor.onRetireVideo = video => this._disposeVideos([video], this.scenes);
 
     /** @type {Array<{hud:HTMLElement, menu:HTMLElement, nameEl:HTMLElement, audioBtn:HTMLElement, vol:HTMLInputElement}>} */
     this._huds = [];
@@ -98,12 +99,13 @@ export class SceneManager extends EventTarget {
   }
 
   _disposeRemovedScenes(previous, next) {
+    this._disposeVideos(this._collectVideos(previous), next);
+  }
+
+  _disposeVideos(removed, next) {
     const keep = this._collectVideos(next);
-    for (const video of this._collectVideos(previous)) {
-      if (keep.has(video)) continue;
-      try { video.pause(); } catch {}
-      try { stopLiveStream(video); } catch {}
-      try { video.removeAttribute('src'); video.load(); } catch {}
+    for (const video of removed) {
+      if (!keep.has(video)) disposeMapledVideo(video);
     }
 
     // Cloned scenes have distinct elements pointing to the same object URL.
@@ -111,7 +113,7 @@ export class SceneManager extends EventTarget {
     if (!this.mediaUrls.length) return;
     const used = new Set([...keep].map(video => video.src));
     let write = 0;
-    for (const url of this.mediaUrls) {
+    for (const url of new Set(this.mediaUrls)) {
       if (used.has(url)) this.mediaUrls[write++] = url;
       else URL.revokeObjectURL(url);
     }
