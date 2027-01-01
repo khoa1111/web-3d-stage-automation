@@ -538,3 +538,124 @@ test('late metadata can promote a different clock on explicit replay',()=>{
   assert.ok(!b.paused);
   s.pause();
 });
+
+function mutedLoops(t,clock=()=>0,trial=true){
+  t.mock.method(performance,'now',clock);
+  const {s,a,b,live}=setup();
+  if(trial)s.loopTrial={eligible:0,shortened:0};
+  t.mock.timers.enable({apis:['setTimeout']});
+  Object.assign(a,{muted:true,webkitAudioDecodedByteCount:0,playbackRate:1});
+  Object.assign(b,{muted:true,webkitAudioDecodedByteCount:10,playbackRate:1});
+  function loop(){
+    a.currentTime=6;a.paused=a.ended=true;
+    b.currentTime=3;b.paused=b.ended=true;
+    a.dispatchEvent(new Event('ended'));
+    assert.ok(!b.paused&&!live.paused);
+  }
+  function delay(){
+    let ms=0;
+    while(a.paused&&ms<30){t.mock.timers.tick(1);ms++;}
+    return ms;
+  }
+  function sample(deltas){
+    for(const [i,delta] of deltas.entries()){
+      a.currentTime=.11+i*.06;
+      b.currentTime=a.currentTime-delta/1000;
+      s._tick();
+    }
+  }
+  s.play();
+  assert.equal(delay(),22);
+  loop();
+  assert.equal(delay(),22);
+  return {s,a,b,live,loop,delay,sample};
+}
+
+for(const [name,offsets,expected] of [
+  ['no decoder lead',[-22,-22,-22],0],
+  ['small lead',[-12,-12,-12],10],
+  ['worst sample',[-11,-10,-9],13],
+  ['edge of spread',[-12,-4,-12],18],
+  ['high lead',[15,15,15],22],
+  ['unstable',[-10,-19,-10],22],
+  ['incomplete',[0,0],22],
+  ['large lag',[-41,-41,-41],22]
+])test('automatic muted pair loop '+name,t=>{
+  const {s,a,b,loop,delay,sample}=mutedLoops(t);
+  sample(offsets);
+  loop();
+  assert.equal(delay(),expected);
+  assert.equal(a.playbackRate,1);assert.equal(b.playbackRate,1);
+  assert.equal(a.currentTime,0);assert.equal(b.currentTime,0);
+  s.pause();
+});
+
+for(const action of ['unmute master','unmute follower','seek','pause','tab','waiting','speed','seeking','not ready'])
+test('automatic timing discarded after '+action,t=>{
+  const {s,a,b,loop,delay,sample}=mutedLoops(t);
+  if(action==='seeking')b.seeking=true;
+  if(action==='not ready')b.readyState=2;
+  if(action==='speed')b.playbackRate=.75;
+  sample([-22,-22,-22]);
+  b.seeking=false;b.readyState=4;b.playbackRate=1;
+  if(action==='unmute master')a.muted=false;
+  if(action==='unmute follower')b.muted=false;
+  if(action==='seek')s.seek(2);
+  if(action==='pause'){s.pause();s.play();}
+  if(action==='tab'){s.visibilityChanged(true);s.visibilityChanged(false);}
+  if(action==='waiting'){
+    a.readyState=2;a.dispatchEvent(new Event('waiting'));
+    a.readyState=4;a.dispatchEvent(new Event('playing'));
+  }
+  loop();
+  assert.equal(delay(),action==='unmute master'?0:22);
+  s.pause();
+});
+
+test('muted replays learn relative offsets, then restore lead for inconsistent samples',t=>{
+  const {s,sample,loop,delay}=mutedLoops(t);
+  for(const [offsets,expected] of [
+    [[-18,-18,-18],4],[[0,0,0],4],[[7,7,7],11],
+    [[-13,-13,-13],0],[[0,0,0],0],[[1,13,1],22]
+  ]){
+    sample(offsets);
+    loop();
+    assert.equal(delay(),expected);
+  }
+  s.pause();
+});
+
+test('a late start timer cannot teach the next rewind to fire early',t=>{
+  let now=0;
+  const {s,sample,loop,delay}=mutedLoops(t,()=>now);
+  loop();
+  now+=40;
+  assert.equal(delay(),22);
+  sample([-18,-18,-18]);
+  loop();
+  assert.equal(delay(),22);
+  s.pause();
+});
+
+test('small timer overrun is included when estimating decoder lead',t=>{
+  let now=0;
+  const {s,sample,loop,delay}=mutedLoops(t,()=>now);
+  loop();
+  now+=23;
+  assert.equal(delay(),22);
+  sample([-3,-3,-3]);
+  loop();
+  assert.equal(delay(),20);
+  s.pause();
+});
+
+test('ordinary playback keeps the fixed lead on every muted loop',t=>{
+  const {s,sample,loop,delay}=mutedLoops(t,()=>0,false);
+  for(let i=0;i<6;i++){
+    sample([-22,-22,-22]);
+    loop();
+    assert.equal(delay(),22);
+    assert.equal(s._loopTiming,null);
+  }
+  s.pause();
+});

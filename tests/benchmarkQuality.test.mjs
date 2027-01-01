@@ -166,9 +166,9 @@ test('normal clock measurement includes startup, separates holds and respects 40
 function soakHarness(t){
   const master=new Clip(), follower=new Clip();
   follower.duration=3;
-  const buttons=[{},{},{}], rows=[], status={};
+  const buttons=[{},{},{}], rows=[], status={}, adaptive={checked:false};
   const panel={
-    querySelectorAll:()=>buttons,querySelector:q=>q==='ol'?{append:el=>rows.push(el.textContent)}:status,
+    querySelectorAll:()=>buttons,querySelector:q=>q==='input'?adaptive:q==='ol'?{append:el=>rows.push(el.textContent)}:status,
     showModal(){},close(){this.onclose()},remove(){}
   };
   const doc=new EventTarget(),canvas=new EventTarget();
@@ -205,7 +205,7 @@ function soakHarness(t){
     assert.ok(master.paused&&follower.paused);
     assert.equal(sync.benchmarkActive,undefined);
   }
-  return {buttons,rows,doc,canvas,master,follower,viewer,step,clean,status};
+  return {buttons,rows,doc,canvas,master,follower,viewer,step,clean,status,adaptive,sync};
 }
 
 test('two consecutive 900 s virtual runs keep normal playback and separate frame counters',t=>{
@@ -307,4 +307,33 @@ test('soak timing excludes startup and does not invent missing seek events',t=>{
   assert.match(h.rows[0],/Mean loop excess 24.0 ms \(179 intervals\)/);
   assert.match(h.rows[0],/ended → seeked p95 unavailable \(0\/180\)/);
   assert.match(h.rows[0],/ended → playing p95 unavailable \(0\/180\)/);
+});
+
+test('adaptive trial is opt-in, labelled and removed on interruption or finish',t=>{
+  const h=soakHarness(t);
+  h.buttons[0].onclick();
+  assert.equal(h.sync.loopTrial,undefined);
+  h.doc.dispatchEvent(new Event('visibilitychange'));
+  h.adaptive.checked=true;
+  for(const interrupt of [true,false]){
+    h.buttons[1].onclick();
+    assert.equal(h.adaptive.disabled,true);
+    assert.deepEqual(h.sync.loopTrial,{eligible:0,shortened:0});
+    if(interrupt)h.doc.dispatchEvent(new Event('visibilitychange'));
+    else for(let n=0;n<18000;n++)h.step();
+    h.clean();
+    assert.equal(h.adaptive.disabled,false);
+    assert.equal(h.sync.loopTrial,undefined);
+  }
+  assert.equal(h.rows.length,1);
+  assert.match(h.rows[0],/LED only \(adaptive\).*Shortened delays 0\/0/);
+});
+
+test('a wall-time rate just below 25 does not round up to target',()=>{
+  for(const frames of [22498,22499,22500]){
+    const m=new Clip();
+    const report=api.measureDrops(m);
+    m.total+=frames;
+    assert.ok(report(900).includes((frames<22500?'<25':'25.00')+' non-dropped frames/s'));
+  }
 });

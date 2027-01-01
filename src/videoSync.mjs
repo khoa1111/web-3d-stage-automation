@@ -32,6 +32,24 @@ function seekOffset(first, second, third) {
   return .04 + 1e-9;
 }
 
+// Offsets are master minus follower in seconds. Estimate the lead without
+// the previous delay, using the largest observed offset to protect sync.
+function nextLoopDelay(delay, samples) {
+  const FALLBACK = 22;
+
+  if (
+    !Number.isFinite(delay) || delay < 0 || delay > FALLBACK + 2 ||
+    !Array.isArray(samples) || samples.length !== 3 ||
+    !samples.every(s => Number.isFinite(s) && Math.abs(s) <= 0.040 + 1e-9)
+  ) return FALLBACK;
+
+  const maxOff = Math.max(...samples);
+  const minOff = Math.min(...samples);
+  if (maxOff - minOff > 0.008 + 1e-9) return FALLBACK;
+
+  return Math.min(FALLBACK, Math.max(0, Math.ceil(delay + 1000 * maxOff - 1e-7)));
+}
+
 export class VideoSync {
   constructor(editor, $, formatTime) {
     this.editor=editor;
@@ -44,9 +62,11 @@ export class VideoSync {
     this._trim = new Map();
     this._pendingStarts = [];
     this._previousClock = null;
+    this._loopTiming = null;
     this._waitingClock = null;
     if (typeof editor?.addEventListener === 'function') {
       editor.addEventListener('before-video-unmute', ({ detail: video }) => {
+        this._loopTiming = null;
         if (this._pendingStarts.includes(video)) this._flushStarts(true);
         this._samples.delete(video);
         this._restoreRate(video);
@@ -126,7 +146,7 @@ export class VideoSync {
         }
         if(event.type==='ended' && v===this._master() && v.ended && this._running){
           if (this._playbackClock()?.error) return this._abortFollowers();
-          this._playTimeline();
+          this._playTimeline(true);
         }
         this._renderControls();
       };
@@ -202,6 +222,7 @@ export class VideoSync {
   // A decode error may arrive long after the play promise has resolved.
   _mediaFailure(v) {
     if (v._isLive || !v.error || !this.videos.includes(v)) return;
+    this._loopTiming = null;
     if (this._playbackClock() === v || this._waitingClock === v) {
       this._abortFollowers();
       return;
@@ -215,8 +236,10 @@ export class VideoSync {
   // Keep the clock playing so the browser can refill its buffer. A
   // follower waiting for data must never stall the other tracks.
   _waitForClock(v) {
+    if (this._loopTiming?.follower === v && v.readyState < 3) this._loopTiming = null;
     if (!this._running || v !== this._master() || v.paused || v.ended ||
         v.error || v.readyState >= 3) return;
+    this._loopTiming = null;
     this._waitingClock = v;
     this._flushStarts();
     this._restoreRates();
@@ -243,6 +266,7 @@ export class VideoSync {
   }
 
   _abortFollowers() {
+    this._loopTiming = null;
     this._waitingClock = null;
     this._flushStarts();
     this._running = false;
@@ -260,18 +284,19 @@ export class VideoSync {
 
   // Edge can start a muted video-only track ahead of a track with decoded audio.
   // Give the audio clock a short lead without delaying an audible user gesture.
-  _startTogether(clips, t) {
+  _startTogether(clips, t, delay) {
     this._flushStarts(false);
     const allPaused = clips.every(v => v.paused);
     const noLive   = clips.every(v => Number.isFinite(v.duration));
     const mixed = t === 0 && allPaused && noLive && !this.benchmarkActive
       && clips.some(v => v.webkitAudioDecodedByteCount > 0)
       && clips.some(v => v.muted === true && v.webkitAudioDecodedByteCount === 0);
-    if (mixed) {
+    if (mixed && delay > 0) {
+      if (this._loopTiming) this._loopTiming.started = performance.now();
       for (const v of clips)
         if (v.muted === true && v.webkitAudioDecodedByteCount === 0) this._pendingStarts.push(v);
         else this._start(v);
-      this._startTimer = setTimeout(() => this._flushStarts(true), 22);
+      this._startTimer = setTimeout(() => this._flushStarts(true), delay);
     } else {
       for (const v of clips) this._start(v);
     }
@@ -282,6 +307,14 @@ export class VideoSync {
     const pending = this._pendingStarts.splice(0);
     if (!run || !this._running) return;
     if (this._playbackClock()?.error) return this._abortFollowers();
+    // Timer jitter can look like extra decoder lag on the master.
+    // Discard late starts rather than advancing the next loop by mistake.
+    const timing = this._loopTiming;
+    if (timing) {
+      const elapsed = performance.now() - timing.started;
+      if (elapsed > timing.delay + 2) this._loopTiming = null;
+      else timing.delay = Math.max(timing.delay, elapsed);
+    }
     pending.filter(v => this.videos.includes(v)).forEach(v => this._start(v));
     this._startTick();
   }
@@ -293,7 +326,9 @@ export class VideoSync {
   }
 
   // Automatic loops keep failed sources isolated until the user retries.
-  _playTimeline() {
+  _playTimeline(restart = false) {
+    const prior = this._loopTiming;
+    this._loopTiming = null;
     if (!this.videos.length) return;
     const timeline = this._timeline();
     this._blocked = new WeakSet();
@@ -323,12 +358,28 @@ export class VideoSync {
       if (v !== master && Math.abs(v.currentTime - t) > .04 && !this._seekFollower(v, t)) continue;
       clips.push(v);
     }
-    this._startTogether(clips,t);
+    // Only a repeat rewind of the same muted pair can reuse clock samples.
+    // Keep the original lead on user play and the first automatic loop.
+    let delay = 22;
+    if (this.loopTrial && restart && t === 0 && timeline.length === 2 && clips.length === 2 &&
+        !this.benchmarkActive && master?.webkitAudioDecodedByteCount === 0 &&
+        clips.every(v => v.paused && v.muted === true && v.playbackRate === 1)) {
+      const follower = clips.find(v => v !== master);
+      if (follower?.webkitAudioDecodedByteCount > 0) {
+        if (prior?.master === master && prior.follower === follower)
+          delay = nextLoopDelay(prior.delay, prior.samples);
+        this.loopTrial.eligible++;
+        if (delay < 22) this.loopTrial.shortened++;
+        this._loopTiming = {master, follower, delay, samples: [], last: 0};
+      }
+    }
+    this._startTogether(clips,t,delay);
     for(const v of this._live())this._start(v);
     if(timeline.length)this._startTick();
   }
 
   pause() {
+    this._loopTiming = null;
     this._flushStarts();
     this._running = false;
     this._previousClock = null;
@@ -367,6 +418,7 @@ export class VideoSync {
     // A scrub supersedes the staggered start. Position each clip before starting it.
     this._flushStarts();
     this._restoreRates();
+    this._loopTiming = null;
     this._nextAlign = new WeakMap();
     if (master) {
       try {
@@ -432,6 +484,7 @@ export class VideoSync {
   }
 
   visibilityChanged(hidden) {
+    this._loopTiming = null;
     const master = this._playbackClock();
     if (this._running && master?.error) return this._abortFollowers();
     if (hidden) {
@@ -521,6 +574,23 @@ export class VideoSync {
     return t;
   }
 
+  _sampleLoop(master, t) {
+    const timing = this._loopTiming;
+    if (timing.samples.length === 3 || t < .1) return;
+    const v = timing.follower;
+    if (master !== timing.master || t > .3 || this.benchmarkActive ||
+        master.seeking || v.seeking || v.paused || v.ended || v.error ||
+        !master.muted || !v.muted || master.readyState < 3 || v.readyState < 3 ||
+        master.playbackRate !== 1 || v.playbackRate !== 1) {
+      this._loopTiming = null;
+      return;
+    }
+    if (t - timing.last >= .04 - 1e-9) {
+      timing.samples.push(t - v.currentTime);
+      timing.last = t;
+    }
+  }
+
   _tick(fallback = false){
     this._raf=0;
     if (this._pendingStarts.length) return;
@@ -535,6 +605,7 @@ export class VideoSync {
     this._waitingClock = null;
     if (fallback && !master.seeking) this.onFrameStall?.();
     const t=master.currentTime;
+    if (this._loopTiming) this._sampleLoop(master, t);
     if(!master.seeking && this.videos.length>1){
       const now=performance.now();
       for(const v of this.videos){
@@ -573,6 +644,7 @@ export class VideoSync {
   }
 
   _cleanupListeners() {
+    this._loopTiming = null;
     this._restoreRates();
     for (const [el, evt, fn] of this._listeners) el.removeEventListener(evt, fn);
     this._listeners = [];

@@ -24,7 +24,9 @@ export function measureDrops(video) {
       ? `dropped ${d.dropped}/${d.total} (${d.percent < 1 && d.percent.toFixed(3) === "1.000" ? "<1" : d.percent.toFixed(3)}%, ${d.percent < 1 ? 'under' : 'at least'} 1%)`
       : 'quality unavailable';
     if (d && Number.isFinite(seconds) && seconds > 0) {
-      cache += ' · ' + ((d.total - d.dropped) / seconds).toFixed(2) + ' non-dropped frames/s';
+      const rate = (d.total - d.dropped) / seconds;
+      const rounded = rate.toFixed(2);
+      cache += ' · ' + (rate < 25 && rounded === '25.00' ? '<25' : rounded) + ' non-dropped frames/s';
     }
     return cache;
   };
@@ -236,9 +238,11 @@ export function mountSoak(sync, viewer) {
   const panel = document.createElement('dialog');
   panel.className = 'map-batch';
   panel.innerHTML = '<h2>15-minute playback check</h2><p>Two synthetic clips · keep this tab visible</p>' +
+    '<label><input type="checkbox"> Test adaptive delay on muted loops</label>' +
     '<p role="status">Choose a 3D view to start.</p><ol></ol>' +
     '<footer><button>Full stage</button><button>LED only</button><button>Close</button></footer>';
   const status = panel.querySelector('[role=status]');
+  const adaptive = panel.querySelector('input');
   const [full, led, close] = panel.querySelectorAll('button');
   let stop;
   function start(only) {
@@ -262,7 +266,10 @@ export function mountSoak(sync, viewer) {
     }
     const clocks = observeClocks(master, follower);
     const drops = measurePair(master, follower);
-    const label = only ? 'LED only' : 'Full stage';
+    const trial = adaptive.checked ? {eligible: 0, shortened: 0} : null;
+    if (trial) sync.loopTrial = trial;
+    adaptive.disabled = true;
+    const label = (only ? 'LED only' : 'Full stage') + (trial ? ' (adaptive)' : '');
     const startTime = performance.now(), wallStart = Date.now();
     let lastTime = startTime, lastProgress = startTime, previous = 0, lastSecond = -1;
     const restarts = observeRestarts(master);
@@ -307,6 +314,7 @@ export function mountSoak(sync, viewer) {
         valid + ' clock samples · ' + skipped + ' skipped · ' + held + ' held · ' +
         over40 + ' over 40 ms · peak ' + (valid ? maxMs.toFixed(2) + ' ms' : 'unavailable') +
         ' · ' + drops(elapsed / 1000) + ' · ' + restarts.report();
+      if (trial) row.textContent += ' · Shortened delays ' + trial.shortened + '/' + trial.eligible;
       panel.querySelector('ol').append(row);
       stop(valid && restarts.loops ? 'Recorded · media clocks only' : 'Insufficient playback data');
     }
@@ -315,6 +323,8 @@ export function mountSoak(sync, viewer) {
     stop = reason => {
       clearInterval(timer);
       restarts.dispose();
+      if (trial) delete sync.loopTrial;
+      adaptive.disabled = false;
       document.removeEventListener('visibilitychange', interrupt);
       canvas.removeEventListener('webglcontextlost', interrupt);
       stop = null;
