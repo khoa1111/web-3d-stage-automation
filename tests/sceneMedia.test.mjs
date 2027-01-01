@@ -210,3 +210,74 @@ test('queued callback from a previous visit cannot consume the new listener',t=>
   sm.prev();sm.next();
   assert.equal(getEventListeners(media[0],'loadeddata').length,0);
 });
+
+function remoteFixture(t,kind){
+  const created=[];
+  globalThis.document={createElement(){
+    const element=Object.assign(new Clip(),{readyState:4,_pc:null,_hls:null,srcObject:null});
+    created.push(element);
+    return element;
+  }};
+  t.after(()=>{delete globalThis.document});
+  const sm=setup(),e=sm.editor;
+  const url='https://example.invalid/'+kind;
+  const feed=new Clip(kind==='whep'||kind==='camera'?'':kind.startsWith('hls')?'blob:media-source':url);
+  feed.readyState=4;
+  feed._isLive=!['mp4','hls-vod'].includes(kind);
+  if(!kind.startsWith('hls'))feed._hls=null;
+  if(kind!=='whep')feed._pc=null;
+  if(kind!=='whep'&&kind!=='camera')feed.srcObject=null;
+  e.setMapledImage(feed,null,kind==='camera'?null:{url,kind:kind==='whep'?'whep':'url'},true,'wing');
+  e.setMasterVolume(.35);
+  e.setGroupAudio('wing',true);
+  sm.addScene();
+  return {sm,e,feed,url,created};
+}
+
+for(const kind of ['whep','hls','native','hls-vod']) {
+  test('clone '+kind+' keeps attached transport and independent group state',t=>{
+    const {sm,e,feed,url,created}=remoteFixture(t,kind);
+    assert.equal(e.getVideoFor('wing'),feed);
+    assert.equal(created.length,0);
+    const copy=sm.currentScene.groups.get('wing');
+    assert.equal(copy._streamUrl,url);
+    copy.x=765;
+    e.setGroupAudio('wing',false);
+    assert.ok(feed.muted);
+    sm.prev();
+    assert.equal(e.getVideoFor('wing'),feed);
+    assert.notEqual(sm.currentScene.groups.get('wing').x,765);
+    assert.equal(feed.muted,false);
+    assert.equal(feed.volume,.35);
+    sm.removeScene(1);
+    assert.deepEqual(feed.counts(),[0,0,0,0]);
+    e.forgetGroup('wing');
+    assert.deepEqual(feed.counts(),kind==='whep'?[1,1,0,1]:[0,0,+kind.startsWith('hls'),1]);
+  });
+
+  test('replacement silences '+kind+' kept only by an inactive clone',t=>{
+    const {sm,e,feed}=remoteFixture(t,kind);
+    sm.prev();
+    feed.paused=false;
+    e.setMapledImage({},null,null,false,'wing');
+    assert.equal(feed.paused,true);
+    assert.deepEqual(feed.counts(),[0,0,0,0]);
+    sm.next();
+    assert.equal(e.getVideoFor('wing'),feed);
+    assert.equal(feed.muted,false);
+    assert.equal(feed.volume,.35);
+    sm.setScenes([scene()]);
+    assert.equal(feed.loads,1);
+  });
+}
+
+test('ordinary remote MP4 has an independent playhead',t=>{
+  const {feed,e,url}=remoteFixture(t,'mp4');
+  assert.notEqual(e.getVideoFor('wing'),feed);
+  assert.equal(e.getVideoFor('wing').src,url);
+});
+test('local camera is not attached to the copied scene',t=>{
+  const {e,created}=remoteFixture(t,'camera');
+  assert.equal(e.getVideoFor('wing'),null);
+  assert.equal(created.length,0);
+});

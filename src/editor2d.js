@@ -41,6 +41,12 @@ export function disposeMapledVideo(video) {
   try { video.removeAttribute('src'); video.load(); } catch {}
 }
 
+function hasRemotePlayer(group) {
+  const video = group.image;
+  return !!(group._streamUrl && !group._sourceFile && video instanceof HTMLVideoElement &&
+    (video._pc || video._hls || video._isLive));
+}
+
 export class Editor2D extends EventTarget {
   constructor(canvas, ledManager) {
     super();
@@ -270,13 +276,15 @@ export class Editor2D extends EventTarget {
     media.addEventListener('error', cancel);
   }
 
-  // Deep-ish clone of a group-media map: media elements are recreated from the
-  // same source URL so each scene owns independent <img>/<video> elements.
+  // Files and ordinary finite URLs get independent playheads. A WHEP peer
+  // or HLS MediaSource is bound to its player, not a reusable video URL.
   static cloneGroupsMap(src) {
     const out = new Map();
     for (const [name, s] of src.entries()) {
       const c = { x: s.x, y: s.y, scale: s.scale, opacity: s.opacity, overlayHidden: s.overlayHidden, flipH: !!s.flipH, flipV: !!s.flipV, rotation: s.rotation || 0, audioOn: !!s.audioOn, useModelUVW: !!s.useModelUVW, _sourceFile: s._sourceFile, _streamUrl: s._streamUrl || null, _streamKind: s._streamKind || null, image: null };
-      if (s.image && s.image.src) {
+      if (hasRemotePlayer(s)) {
+        c.image = s.image;
+      } else if (s.image && s.image.src) {
         if (s.image instanceof HTMLVideoElement) {
           const v = document.createElement('video');
           v.loop = s.image.loop; v.muted = !s.audioOn; v.playsInline = true;
@@ -296,13 +304,19 @@ export class Editor2D extends EventTarget {
 
   // Call after updating the map so shared elements stay alive. The scene
   // manager also checks inactive scenes and owns local object URLs.
-  _retireVideo(video) {
+  _retireVideo(video, remotePlayer) {
     if (!(video instanceof HTMLVideoElement)) return;
     for (const group of this._groups.values()) {
       if (group.image === video) return;
     }
-    if (this.onRetireVideo) this.onRetireVideo(video);
-    else disposeMapledVideo(video);
+    if (this.onRetireVideo) {
+      // A background scene may still own the transport. Never leave its
+      // audio playing after the active scene drops the last visible copy.
+      if (remotePlayer && !video.paused) {
+        try { video.pause(); } catch {}
+      }
+      this.onRetireVideo(video);
+    } else disposeMapledVideo(video);
   }
 
   // Drop a group's mapled state (used when un-grouping or removing the group).
@@ -317,7 +331,7 @@ export class Editor2D extends EventTarget {
       this._unbindVideoListeners();
     }
     this._groups.delete(name);
-    this._retireVideo(g.image);
+    this._retireVideo(g.image, hasRemotePlayer(g));
     this.dispatchEvent(new CustomEvent('mapled-changed', { detail: { group: name } }));
   }
 
@@ -438,13 +452,14 @@ export class Editor2D extends EventTarget {
     }
     const g = this._ensureGroup(key);
     const previous = g.image;
+    const remotePlayer = hasRemotePlayer(g);
     if (previous !== src) this._sceneWaiters.get(key)?.();
 
     // Save only the current media's source. A camera or cleared group must
     // never carry a file from an earlier assignment into the next project.
     const srcChanged = src !== g.image || src == null;
     g.image = src;
-    if (src !== previous) this._retireVideo(previous);
+    if (src !== previous) this._retireVideo(previous, remotePlayer);
     if (srcChanged || sourceFile != null || streamInfo != null) {
       g._sourceFile = src ? sourceFile : null;
       const stream = src && !sourceFile ? streamInfo : null;
