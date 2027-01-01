@@ -180,6 +180,54 @@ export function observeClocks(master, follower) {
   return { sample, report };
 }
 
+// Dev sample only. These are media event timings, not presentation times.
+// VideoSync's earlier ended listener starts the rewind before we observe it.
+function observeRestarts(master) {
+  const seek = [], play = [];
+  const durationMs = master.duration * 1000;
+  let first, last, loops = 0;
+  let pendingSeek = false, pendingPlay = false;
+  function onEnded() {
+    last = performance.now();
+    if (!loops) first = last;
+    loops++;
+    pendingSeek = pendingPlay = true;
+  }
+  function onSeeked() {
+    if (!pendingSeek || master.seeking) return;
+    seek.push(performance.now() - last);
+    pendingSeek = false;
+  }
+  function onPlaying() {
+    if (!pendingPlay || master.paused || master.seeking) return;
+    play.push(performance.now() - last);
+    pendingPlay = false;
+  }
+  master.addEventListener('ended', onEnded);
+  master.addEventListener('seeked', onSeeked);
+  master.addEventListener('playing', onPlaying);
+
+  function latency(event, samples) {
+    const sorted = [...samples].sort((a,b) => a-b);
+    const p95 = sorted[Math.ceil(sorted.length * .95) - 1];
+    return 'ended → ' + event + ' p95 ' +
+      (sorted.length ? p95.toFixed(1) + ' ms' : 'unavailable') +
+      ' (' + sorted.length + '/' + loops + ')';
+  }
+  function report() {
+    const intervals = Math.max(0, loops - 1);
+    const excess = intervals ? ((last - first) / intervals - durationMs).toFixed(1) + ' ms' : 'unavailable';
+    return 'Mean loop excess ' + excess + ' (' + intervals + ' intervals) · ' +
+      latency('seeked', seek) + ' · ' + latency('playing', play);
+  }
+  function dispose() {
+    master.removeEventListener('ended', onEnded);
+    master.removeEventListener('seeked', onSeeked);
+    master.removeEventListener('playing', onPlaying);
+  }
+  return { get loops() { return loops; }, report, dispose };
+}
+
 // Dev sample only. Keep normal VideoSync loop, trim and seek corrections enabled.
 export function mountSoak(sync, viewer) {
   const master = sync._master(), follower = sync._timeline().find(v => v !== master);
@@ -216,13 +264,13 @@ export function mountSoak(sync, viewer) {
     const drops = measurePair(master, follower);
     const label = only ? 'LED only' : 'Full stage';
     const startTime = performance.now(), wallStart = Date.now();
-    let loops = 0, lastTime = startTime, lastProgress = startTime, previous = 0, lastSecond = -1;
-    const loop = () => { loops++; };
+    let lastTime = startTime, lastProgress = startTime, previous = 0, lastSecond = -1;
+    const restarts = observeRestarts(master);
     // Partial runs never enter the list of completed measurements.
     const incomplete = reason => {
       const seconds = Math.floor((lastProgress - startTime) / 1000);
       stop?.('Incomplete · ' + reason + ' · ' + seconds + ' s · ' +
-        loops + (loops === 1 ? ' loop' : ' loops'));
+        restarts.loops + (restarts.loops === 1 ? ' loop' : ' loops'));
     };
     const interrupt = event => incomplete(event.type === 'webglcontextlost'
       ? 'Context lost' : 'Visibility changed');
@@ -248,25 +296,25 @@ export function mountSoak(sync, viewer) {
       clocks.sample();
       if (sec !== lastSecond) {
         lastSecond = sec;
-        status.textContent = label + ' · ' + sec + ' / 900 s · ' + loops + ' loops';
+        status.textContent = label + ' · ' + sec + ' / 900 s · ' + restarts.loops + ' loops';
       }
       if (elapsed < 900000) return;
       if (!tracked()) return incomplete('Texture detached');
       if (master.paused && !master.ended) return incomplete('Master paused');
       const {valid, skipped, held, over40, maxMs} = clocks.report();
       const row = document.createElement('li');
-      row.textContent = label + ' · ' + (elapsed / 1000).toFixed(2) + ' s · ' + loops + ' loops · ' +
+      row.textContent = label + ' · ' + (elapsed / 1000).toFixed(2) + ' s · ' + restarts.loops + ' loops · ' +
         valid + ' clock samples · ' + skipped + ' skipped · ' + held + ' held · ' +
         over40 + ' over 40 ms · peak ' + (valid ? maxMs.toFixed(2) + ' ms' : 'unavailable') +
-        ' · ' + drops(elapsed / 1000);
+        ' · ' + drops(elapsed / 1000) + ' · ' + restarts.report();
       panel.querySelector('ol').append(row);
-      stop(valid && loops ? 'Recorded · media clocks only' : 'Insufficient playback data');
+      stop(valid && restarts.loops ? 'Recorded · media clocks only' : 'Insufficient playback data');
     }
     full.disabled = led.disabled = true;
     const timer = setInterval(tick, 50);
     stop = reason => {
       clearInterval(timer);
-      master.removeEventListener('ended', loop);
+      restarts.dispose();
       document.removeEventListener('visibilitychange', interrupt);
       canvas.removeEventListener('webglcontextlost', interrupt);
       stop = null;
@@ -274,7 +322,6 @@ export function mountSoak(sync, viewer) {
       full.disabled = led.disabled = false;
       status.textContent = label + ' · ' + reason;
     };
-    master.addEventListener('ended', loop);
     document.addEventListener('visibilitychange', interrupt);
     canvas.addEventListener('webglcontextlost', interrupt);
     try { sync.play(); } catch { stop('Could not start'); }

@@ -200,6 +200,7 @@ function soakHarness(t){
   function clean(){
     assert.equal(getEventListeners(doc,'visibilitychange').length,0);
     assert.equal(getEventListeners(master,'ended').length,0);
+    for(const name of ['seeked','playing'])assert.equal(getEventListeners(master,name).length,0);
     assert.equal(getEventListeners(canvas,'webglcontextlost').length,0);
     assert.ok(master.paused&&follower.paused);
     assert.equal(sync.benchmarkActive,undefined);
@@ -271,3 +272,39 @@ for (const [cause, expected] of [
     assert.equal(h.rows.length,0);
   });
 }
+
+test('soak separates loop intervals from asynchronous rewind events',t=>{
+  const h=soakHarness(t);
+  const emit = type => h.master.dispatchEvent(new Event(type));
+  h.buttons[0].onclick();
+  emit('seeked'); // startup, before first loop
+  emit('playing');
+  for(let n=1;n<=18000;n++){
+    h.step();
+    if(n%100===1){
+      h.master.seeking=true;
+      emit('seeked');
+      h.master.seeking=false;
+    }
+    if(n%100===2 && n>100 && n!==202) {
+      emit('seeked');
+      emit('seeked'); // only first completion counts
+    }
+    if(n%100===3 && n>100) emit('playing');
+  }
+  h.clean();
+  assert.match(h.rows[0],/Mean loop excess 0.0 ms \(179 intervals\)/);
+  assert.match(h.rows[0],/ended → seeked p95 100.0 ms \(178\/180\)/);
+  assert.match(h.rows[0],/ended → playing p95 150.0 ms \(179\/180\)/);
+});
+
+test('soak timing excludes startup and does not invent missing seek events',t=>{
+  const h=soakHarness(t);
+  h.master.duration=4.976;
+  h.buttons[1].onclick();
+  for(let n=0;n<18000;n++) h.step();
+  h.clean();
+  assert.match(h.rows[0],/Mean loop excess 24.0 ms \(179 intervals\)/);
+  assert.match(h.rows[0],/ended → seeked p95 unavailable \(0\/180\)/);
+  assert.match(h.rows[0],/ended → playing p95 unavailable \(0\/180\)/);
+});
