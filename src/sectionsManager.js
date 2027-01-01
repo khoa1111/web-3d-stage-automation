@@ -17,6 +17,19 @@ import {pack,unpack,bundleThreshold} from './fspBundle.mjs';
 import { downloadJSON, readFileAsText, readFileAsDataURL, toast } from './utils.js';
 import { t } from './i18n.js';
 
+function waitForRetry(ms, signal) {
+  return new Promise((resolve) => {
+    if (signal?.aborted) { resolve(false); return; }
+    let id;
+    const onAbort = () => { clearTimeout(id); resolve(false); };
+    id = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve(true);
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 const AUTOSAVE_KEY = 'fs.stage.autosave.current';
 
 // Minimal attribute escaper for values interpolated into dialog markup.
@@ -820,21 +833,24 @@ export class SectionsManager {
   // a 404 for a just-uploaded asset (read-after-write lag on the object store),
   // which previously left the viewport empty. Backing off and retrying makes the
   // reload reliable. Returns the ok Response, or null if it never became ready.
-  async _fetchAssetWithRetry(url, attempts = 5) {
+  async _fetchAssetWithRetry(url, attempts = 5, signal) {
+    if (signal?.aborted) return null;
     if (url instanceof Blob) return {blob:async()=>url};
-    if (typeof url === 'string' && url.startsWith('data:')) {
-      try { const r = await fetch(url); if (r.ok) return r; } catch {}
-      return null;
-    }
+    const embedded = typeof url === 'string' && url.startsWith('data:');
+    const limit = embedded ? 1 : attempts;
     let delay = 400;
-    for (let i = 0; i < attempts; i++) {
+    for (let i = 0; i < limit; i++) {
+      if (signal?.aborted) return null;
       try {
-        const r = await fetch(url, { cache: 'no-store' });
+        const r = await fetch(url, embedded ? { signal } : { cache: 'no-store', signal });
+        if (signal?.aborted) return null;
         if (r.ok) return r;
         // 404 / 5xx right after publish → not readable yet; back off and retry.
         if (r.status !== 404 && r.status < 500) return null;
-      } catch { /* network blip — retry */ }
-      if (i < attempts - 1) await new Promise((res) => setTimeout(res, delay));
+      } catch {
+        if (signal?.aborted) return null;
+      }
+      if (i < limit - 1 && !(await waitForRetry(delay, signal))) return null;
       delay = Math.min(delay * 2, 3000);
     }
     return null;
@@ -962,15 +978,20 @@ export class SectionsManager {
     if (!current()) return false;
     // Reserve queued groups before the first fetch. Duplicate keys are
     // already superseded by the editor's most recent request for each key.
-    const reservations = entries.map(e => this.editor.beginMapledImport(e.group));
+    const reservations = entries.map(e => {
+      // A newer source should abort only its own request, including res.blob().
+      const controller = new AbortController();
+      const request = this.editor.beginMapledImport(e.group, () => controller.abort());
+      return { request, signal: controller.signal };
+    });
     try {
       for (let i = 0; i < entries.length; i++) {
         const e = entries[i];
-        const request = reservations[i];
+        const { request, signal } = reservations[i];
         if (!current()) return false;
         if (!request.current()) continue;
         try {
-          const res = await this._fetchAssetWithRetry(e.data);
+          const res = await this._fetchAssetWithRetry(e.data, undefined, signal);
           if (!current()) return false;
           if (!request.current()) continue;
           if (!res) throw new Error('media asset unavailable');
@@ -980,16 +1001,18 @@ export class SectionsManager {
           this.editor.setActiveGroup(e.group);
           if (!current()) return false;
           if (!request.current() || this.editor.activeGroup !== e.group) continue;
+          // Hand off to the file importer, which owns its own decode cancellation.
+          request.finish();
           await this._hooks.loadMapledFromFile?.(
             new File([blob], e.name || 'media', { type: e.type || '' })
           );
         } catch (err) {
-          if (current()) console.warn(`Could not restore media for group "${e.group}":`, err);
+          if (current() && !signal.aborted) console.warn(`Could not restore media for group "${e.group}":`, err);
         }
       }
       return current();
     } finally {
-      reservations.forEach(r => r.finish());
+      reservations.forEach(({ request }) => request.finish());
     }
   }
 

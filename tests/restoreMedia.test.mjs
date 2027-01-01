@@ -199,3 +199,143 @@ test('legacy group with both a stream and a stale file uses the stream once',asy
   assert.deepEqual(loads,['one']);
   assert.equal(editor._pendingImports.size,0);
 });
+
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+for (const phase of ['headers','body','backoff','data']) {
+  for (const action of ['scene','replace','pending']) {
+    test('cancel obsolete media during '+phase+' on '+action,async t=>{
+      t.mock.timers.enable({apis:['setTimeout']});
+      const {store,editor,entries,loads}=fixture(false);
+      entries[0].data=phase==='data'?'data:image/png;base64,WA==':'/test/asset';
+      let signal, calls=0, waiting=false;
+      const warning=t.mock.method(console,'warn',()=>{});
+      t.mock.method(globalThis,'fetch',async (url,options)=>{
+        calls++;
+        signal=options?.signal;
+        const wait=()=>new Promise((_,reject)=>{
+          waiting=true;
+          signal?.addEventListener('abort',()=>reject(signal.reason),{once:true});
+        });
+        if(phase==='backoff')return {ok:false,status:404};
+        if(phase==='body')return {ok:true,blob:wait};
+        return wait();
+      });
+      const task=store._restoreGroupMedia(entries);
+      await flush();
+      assert.equal(waiting,phase!=='backoff');
+      let newer;
+      if(action==='scene')editor.setGroupsMap(new Map());
+      if(action==='replace')editor.setMapledImage({},{name:'fresh'});
+      if(action==='pending')newer=editor.beginMapledImport('');
+      assert.equal(signal?.aborted,true);
+      assert.equal(await Promise.race([task,flush().then(()=>'pending')]),action!=='scene');
+      t.mock.timers.tick(10000);
+      await flush();
+      assert.equal(calls,1);
+      assert.deepEqual(loads,action==='scene'?[]:['two']);
+      if(newer){assert.ok(newer.current());newer.finish()}
+      if(action==='replace')assert.equal(editor.getGroupsMap().get('')._sourceFile.name,'fresh');
+      assert.equal(warning.mock.callCount(),0);
+      assert.equal(editor._pendingImports.size,0);
+    });
+  }
+}
+
+test('replacing a queued group leaves the active download and its retry intact',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {store,editor,entries,loads}=fixture(false);
+  const calls=[];
+  for(const e of entries)e.data='/test/'+e.name;
+  t.mock.method(globalThis,'fetch',async(url,{signal,cache})=>{
+    calls.push({url,signal,cache});
+    if(calls.length===1)return {ok:false,status:503};
+    return {ok:true,blob:async()=>new Blob(['ok'])};
+  });
+  const task=store._restoreGroupMedia(entries);
+  await flush();
+  editor.setMapledImage({},{name:'fresh'},null,false,'wing');
+  assert.equal(calls[0].signal?.aborted,false);
+  t.mock.timers.tick(399);
+  await flush();
+  assert.equal(calls.length,1);
+  t.mock.timers.tick(1);
+  assert.equal(await task,true);
+  assert.deepEqual(calls.map(c=>c.url),['/test/one','/test/one']);
+  assert.ok(calls.every(c=>c.cache==='no-store'));
+  assert.deepEqual(loads,['one']);
+  assert.equal(editor.getGroupsMap().get('wing')._sourceFile.name,'fresh');
+  assert.equal(editor._pendingImports.size,0);
+});
+
+test('a pre-cancelled request never fetches an asset',async t=>{
+  const {store}=fixture(false);
+  const fetch=t.mock.method(globalThis,'fetch',async()=>({ok:true}));
+  const controller=new AbortController();
+  controller.abort();
+  for(const url of [new Blob(['x']),'data:text/plain,x','/test/asset'])
+    assert.equal(await store._fetchAssetWithRetry(url,5,controller.signal),null);
+  assert.equal(fetch.mock.callCount(),0);
+});
+
+test('model loads still retry with the original schedule without a signal',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {store}=fixture(false);
+  let calls=0,loaded;
+  store._hooks.loadModelFromFile=file=>{loaded=file};
+  t.mock.method(globalThis,'fetch',async()=>{
+    calls++;
+    if(calls===1)throw Error('network');
+    if(calls<5)return {ok:false,status:calls===2?404:500};
+    return {ok:true,blob:async()=>new Blob(['model'])};
+  });
+  const task=store._loadEmbeddedModel({name:'test.glb',data:'/test/mesh'});
+  for(const ms of [400,800,1600,3000]){
+    await flush();
+    const before=calls;
+    t.mock.timers.tick(ms-1);await flush();
+    assert.equal(calls,before);
+    t.mock.timers.tick(1);await flush();
+    assert.equal(calls,before+1);
+  }
+  await task;
+  assert.equal(loaded.name,'test.glb');
+  assert.equal(await loaded.text(),'model');
+});
+
+test('embedded media retain their bytes and never need network retries',async()=>{
+  const {store}=fixture(false);
+  const {signal}=new AbortController();
+  const data=await store._fetchAssetWithRetry('data:text/plain;base64,bWFw',5,signal);
+  assert.equal(await data.text(),'map');
+  const original=new Blob(['video']);
+  const local=await store._fetchAssetWithRetry(original,5,signal);
+  assert.equal(await local.blob(),original);
+});
+
+for(const status of [400,403,410]){
+  test('permanent HTTP '+status+' lets the next group load without retry',async t=>{
+    const {entries,store,loads,editor}=fixture(false);
+    entries[0].data='/test/bad';
+    const warning=t.mock.method(console,'warn',()=>{});
+    const fetch=t.mock.method(globalThis,'fetch',async()=>({ok:false,status}));
+    assert.equal(await store._restoreGroupMedia(entries),true);
+    assert.equal(fetch.mock.callCount(),1);
+    assert.equal(warning.mock.callCount(),1);
+    assert.deepEqual(loads,['two']);
+    assert.equal(editor._pendingImports.size,0);
+  });
+}
+
+test('a genuine decode failure still reports a warning after the fetch hands off',async t=>{
+  const {entries,store,loads,editor}=fixture(false);
+  const warning=t.mock.method(console,'warn',()=>{});
+  const load=store._hooks.loadMapledFromFile;
+  store._hooks.loadMapledFromFile=file=>file.name==='one'
+    ?importMapledFile(editor,file,true,[],async()=>{throw Error('bad decode')})
+    :load(file);
+  assert.equal(await store._restoreGroupMedia(entries),true);
+  assert.equal(warning.mock.callCount(),1);
+  assert.match(warning.mock.calls[0].arguments[1].message,/bad decode/);
+  assert.deepEqual(loads,['two']);
+});
