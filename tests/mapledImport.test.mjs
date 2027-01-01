@@ -148,3 +148,48 @@ test('default video decoder handles decode failure and releases its URL', async 
   assert.deepEqual(urls, []);
   assert.deepEqual(revoke.mock.calls.map(c => c.arguments), [['blob:failed']]);
 });
+
+for (const mode of ['camera','clear','generated image','remote video']) {
+  test('replacing a local source drops its saved file for '+mode,()=>{
+    const { editor,group }=setup();
+    const file={name:'local.png'};
+    editor.setMapledImage(image(),file);
+    editor.setMapledImage(image(),file,null,false,'wing');
+    const media=mode==='clear'?null:mode==='generated image'?image():new Video();
+    const stream=mode==='remote video'?{url:'https://example.invalid/live',kind:'url'}:null;
+    editor.setMapledImage(media,null,stream);
+    assert.equal(group()._sourceFile,null);
+    assert.equal(group()._streamUrl,stream?.url??null);
+    assert.equal(group()._streamKind,stream?.kind??null);
+    assert.equal(group('wing')._sourceFile,file);
+    const clone=Editor2D.cloneGroupsMap(editor.getGroupsMap());
+    assert.equal(clone.get('')._sourceFile,null);
+    assert.equal(clone.get('wing')._sourceFile,file);
+  });
+}
+
+test('reapplying an unchanged element keeps its file or stream descriptor',()=>{
+  const {editor,group}=setup();
+  const file={name:'local.mp4'}, video=new Video();
+  const stream={url:'https://example.invalid/feed',kind:'whep'};
+  editor.setMapledImage(video,file);
+  editor.setMapledImage(video);
+  assert.equal(group()._sourceFile,file);
+  editor.setMapledImage(video,null,stream);
+  editor.setMapledImage(video);
+  assert.equal(group()._sourceFile,null);
+  assert.equal(group()._streamUrl,stream.url);
+  assert.equal(group()._streamKind,stream.kind);
+  editor.setMapledImage(video,file,stream);
+  assert.equal(group()._sourceFile,file);
+  assert.equal(group()._streamUrl,null);
+  assert.equal(group()._streamKind,null);
+});
+
+test('clearing a group never keeps a descriptor, even if a file was passed',()=>{
+  const {editor,group}=setup();
+  editor.setMapledImage(null,{name:'previous.mp4'},{url:'https://example.invalid',kind:'url'});
+  assert.equal(group()._sourceFile,null);
+  assert.equal(group()._streamUrl,null);
+  assert.equal(group()._streamKind,null);
+});

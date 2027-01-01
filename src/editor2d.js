@@ -384,13 +384,16 @@ export class Editor2D extends EventTarget {
       stopLiveStream(g.image);
     }
 
+    // Save only the current media's source. A camera or cleared group must
+    // never carry a file from an earlier assignment into the next project.
+    const srcChanged = src !== g.image || src == null;
     g.image = src;
-    // Stash the original File so save-with-assets can embed the bytes; a stream
-    // source replaces any prior file. Record the re-attachable stream URL/kind.
-    if (sourceFile) g._sourceFile = sourceFile;
-    else if (streamInfo) g._sourceFile = null;
-    g._streamUrl = streamInfo?.url || null;
-    g._streamKind = streamInfo?.kind || null;
+    if (srcChanged || sourceFile != null || streamInfo != null) {
+      g._sourceFile = src ? sourceFile : null;
+      const stream = src && !sourceFile ? streamInfo : null;
+      g._streamUrl = stream?.url ?? null;
+      g._streamKind = stream?.kind ?? null;
+    }
     if (src && !preserveLayout) {
       g.x = 60; g.y = 60; g.scale = 1;
     }
