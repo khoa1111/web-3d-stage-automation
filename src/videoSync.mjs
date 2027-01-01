@@ -43,6 +43,7 @@ export class VideoSync {
     this._samples = new WeakMap();
     this._trim = new Map();
     this._pendingStarts = [];
+    this._waitingClock = null;
     if (typeof editor?.addEventListener === 'function') {
       editor.addEventListener('before-video-unmute', ({ detail: video }) => {
         if (this._pendingStarts.includes(video)) this._flushStarts(true);
@@ -86,6 +87,7 @@ export class VideoSync {
     }
     this._cleanupListeners();
     this.videos = vs;
+    if (this._waitingClock && this._waitingClock !== this._master()) this._waitingClock = null;
     this._flushStarts(true);
     this._running=this._timeline().some(v=>!v.paused&&!v.ended);
 
@@ -105,6 +107,13 @@ export class VideoSync {
     // Wire per-video listeners so the play/pause icon and seek bar reflect state.
     for (const v of this.videos) {
       const onState = event => {
+        if (event.type === 'waiting') return this._waitForClock(v);
+        if (event.type === 'playing' && this._running && this._waitingClock === v &&
+            v === this._master() && !v.paused && !v.seeking && v.readyState >= 3) {
+          // Resume on this event rather than waiting for a throttled frame.
+          this._stopTick();
+          return this._tick();
+        }
         if (event.type === 'error') return this._mediaFailure(v);
         if (event.type === 'seeked') this._recordSeek(v);
         if(event.type==='play' && v===this._master()&&!v.paused){this._running=true;this._startTick();}
@@ -113,6 +122,8 @@ export class VideoSync {
         }
         this._renderControls();
       };
+      v.addEventListener('waiting',  onState); this._listeners.push([v, 'waiting', onState]);
+      v.addEventListener('playing',  onState); this._listeners.push([v, 'playing', onState]);
       v.addEventListener('error',    onState); this._listeners.push([v, 'error', onState]);
       v.addEventListener('play',     onState); this._listeners.push([v, 'play', onState]);
       v.addEventListener('pause',    onState); this._listeners.push([v, 'pause', onState]);
@@ -165,7 +176,7 @@ export class VideoSync {
   // A decode error may arrive long after the play promise has resolved.
   _mediaFailure(v) {
     if (v._isLive || !v.error || !this.videos.includes(v)) return;
-    if (this._master() === v) {
+    if (this._master() === v || this._waitingClock === v) {
       this._abortFollowers();
       return;
     }
@@ -175,7 +186,22 @@ export class VideoSync {
     this._renderControls();
   }
 
+  // Keep the clock playing so the browser can refill its buffer. A
+  // follower waiting for data must never stall the other tracks.
+  _waitForClock(v) {
+    if (!this._running || v !== this._master() || v.paused || v.ended ||
+        v.error || v.readyState >= 3) return;
+    this._waitingClock = v;
+    this._flushStarts();
+    this._restoreRates();
+    for (const follower of this._timeline()) {
+      if (follower !== v && !follower.paused) follower.pause();
+    }
+    this._startTick();
+  }
+
   _start(v) {
+    if (this._waitingClock && !v._isLive && v !== this._waitingClock) return;
     if (!v._isLive && v.error) return;
     if (!v.paused || this._blocked.has(v) || this._failedSeeks.has(v)) return;
     const attempt = this._blocked;
@@ -189,6 +215,7 @@ export class VideoSync {
   }
 
   _abortFollowers() {
+    this._waitingClock = null;
     this._flushStarts();
     this._running = false;
     for (const v of this._timeline()) {
@@ -242,6 +269,7 @@ export class VideoSync {
     this._blocked = new WeakSet();
     this._running=timeline.length>0;
     const master=this._master();
+    if (this._waitingClock !== master) this._waitingClock = null;
     if (master?.error) {
       this._abortFollowers();
       for (const v of this._live()) this._start(v);
@@ -465,8 +493,14 @@ export class VideoSync {
     this._raf=0;
     if (this._pendingStarts.length) return;
     const master=this._master();
-    if (master?.error) return this._abortFollowers();
+    if (master?.error || this._waitingClock?.error) return this._abortFollowers();
     if(!master||master.paused||master.ended){this._restoreRates();this._renderControls();return;}
+    const recovering = this._waitingClock === master;
+    if (recovering && (master.readyState < 3 || master.seeking)) {
+      this._startTick();
+      return;
+    }
+    this._waitingClock = null;
     if (fallback && !master.seeking) this.onFrameStall?.();
     const t=master.currentTime;
     if(!master.seeking && this.videos.length>1){
@@ -478,7 +512,10 @@ export class VideoSync {
         if (action !== 'align' && !v.seeking) this._samples.delete(v);
         this._fineSync(v,master,action,now);
         if(action==='hold'){v.pause();this._seekFollower(v, holdTime(v.duration));}
-        if (action === 'resume' && this._seekFollower(v, t)) this._start(v);
+        if (action === 'resume') {
+          const aligned = recovering && !v.ended && Math.abs(v.currentTime - t) <= .040001;
+          if (aligned || this._seekFollower(v, t)) this._start(v);
+        }
         if(action==='align'&&v.readyState>=2&&now>=(this._nextAlign.get(v)||0)){
           const target = this._alignmentTarget(v, master, t, now);
           if (!this._seekFollower(v, target)) {

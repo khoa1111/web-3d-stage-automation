@@ -446,3 +446,95 @@ test('a muted decoder with 160ms seek latency converges without a seek loop',t=>
   assert.equal(b.playbackRate,1);
   s.pause();
 });
+
+function buffer(master) {
+  master.readyState=2;
+  master.dispatchEvent(new Event('waiting'));
+}
+
+for(const op of ['play','tick','pause','seek','past end','hidden','failure','replaced','repeat']) {
+  test('master buffering during '+op,()=>{
+    const {s,a,b,live}=setup();
+    b.muted=false; b.volume=.32;
+    s.play();s.seek(1);
+    buffer(a);
+    assert.ok(b.paused&&!a.paused&&!live.paused);
+    assert.ok(s._running&&s._raf);
+    if(op==='repeat')s.play();
+    if(op==='hidden'){s.visibilityChanged(true);s.visibilityChanged(false)}
+    if(op==='seek')s.seek(1.5);
+    if(op==='past end')s.seek(4);
+    for(let i=0;i<10;i++)s._tick();
+    assert.ok(b.paused&&!live.paused);
+    if(op==='pause')s.pause();
+    if(op==='failure'){a.error={code:3};a.dispatchEvent(new Event('error'))}
+    if(op==='replaced'){
+      s.editor.groupsWithState=()=>[[0,{image:b}],[1,{image:live}]];
+      s.refresh();s.play();
+      buffer(a);
+      assert.ok(!b.paused);
+    }
+    a.readyState=4;
+    if(op==='tick')s._tick();
+    else a.dispatchEvent(new Event('playing'));
+    if(['pause','failure'].includes(op))assert.ok(a.paused&&b.paused&&!s._running);
+    else if(op==='past end'){assert.ok(b.paused);assert.equal(b.currentTime,2.99)}
+    else {assert.ok(!b.paused);if(op!=='replaced')assert.equal(b.currentTime,a.currentTime)}
+    assert.equal(live.paused,op==='pause');
+    assert.equal(live.currentTime,0);
+    assert.ok(!b.muted&&b.volume===.32);
+    s.pause();
+  });
+}
+
+test('follower, live and stale waiting events cannot freeze playback',()=>{
+  const {s,a,b,live}=setup();s.play();
+  buffer(b);buffer(live);a.dispatchEvent(new Event('waiting'));
+  assert.ok(!a.paused&&!b.paused&&!live.paused);
+  s.pause();
+});
+
+test('buffering cancels staggered silent start until clock recovers',t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {s,a,b}=setup();
+  a.webkitAudioDecodedByteCount=50;
+  b.webkitAudioDecodedByteCount=0;b.muted=true;
+  s.play();buffer(a);
+  t.mock.timers.tick(25);
+  assert.ok(!a.paused&&b.paused);
+  a.readyState=3;a.dispatchEvent(new Event('playing'));
+  assert.ok(!b.paused);s.pause();
+});
+
+test('buffering restores trim and avoids repeated correction seeks',()=>{
+  const {s,a,b}=setup();
+  s.play();s.seek(1);b.playbackRate=1.025;s._trim.set(b,1);
+  let time=1,writes=0;
+  Object.defineProperty(b,'currentTime',{get:()=>time,set:v=>{time=v;writes++}});
+  buffer(a);buffer(a);
+  for(let i=0;i<100;i++)s._tick();
+  assert.equal(b.playbackRate,1);assert.equal(writes,0);
+  a.readyState=4;a.dispatchEvent(new Event('playing'));
+  assert.ok(!b.paused);assert.equal(writes,0);
+  s.pause();
+});
+
+test('a failed buffering clock stops followers even after losing duration',()=>{
+  const {s,a,b,live}=setup();
+  s.play();buffer(a);
+  a.duration=NaN;a.error={code:3};a.dispatchEvent(new Event('error'));
+  assert.ok(a.paused&&b.paused&&!live.paused&&!s._running&&!s._raf);
+  s.play();
+  assert.ok(!b.paused&&s._running);
+  s.pause();
+});
+
+test('late metadata can promote a different clock on explicit replay',()=>{
+  const {s,a,b}=setup();
+  s.play();buffer(a);s.pause();
+  b.duration=10;
+  s.play();
+  assert.equal(s._master(),b);
+  assert.ok(!b.paused);
+  s.pause();
+});
