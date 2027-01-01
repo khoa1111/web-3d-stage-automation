@@ -291,19 +291,38 @@ export class VideoSync {
     const mixed = t === 0 && allPaused && noLive && !this.benchmarkActive
       && clips.some(v => v.webkitAudioDecodedByteCount > 0)
       && clips.some(v => v.muted === true && v.webkitAudioDecodedByteCount === 0);
-    if (mixed && delay > 0) {
-      if (this._loopTiming) this._loopTiming.started = performance.now();
+    if (mixed) {
+      const timing = this._loopTiming;
+      if (timing) timing.started = performance.now();
       for (const v of clips)
         if (v.muted === true && v.webkitAudioDecodedByteCount === 0) this._pendingStarts.push(v);
         else this._start(v);
-      this._startTimer = setTimeout(() => this._flushStarts(true), delay);
+      // Keep the fixed lead unless the follower actually advances on this rewind.
+      this._startTimer = setTimeout(() => this._flushStarts(true), 22);
+      if (timing && delay < 22)
+        this._startProbe = setTimeout(() => this._tryEarlyStart(timing), Math.max(4, delay));
     } else {
       for (const v of clips) this._start(v);
     }
   }
+  _tryEarlyStart(timing) {
+    if (this._loopTiming !== timing || !this._running || !this.loopTrial) return;
+    const {master, follower} = timing;
+    if (!this._pendingStarts.includes(master) || !master.paused || master.error ||
+        !master.muted || !follower.muted || master.playbackRate !== 1 || follower.playbackRate !== 1 ||
+        follower.paused || follower.ended || follower.seeking || follower.error || follower.readyState < 3)
+      return;
+    const t = follower.currentTime;
+    const elapsed = performance.now() - timing.started;
+    if (!(t > 0 && t <= .04 && elapsed >= 0 && elapsed < 22)) return;
+    timing.delay = elapsed;
+    this.loopTrial.shortened++;
+    this._flushStarts(true);
+  }
   _flushStarts(run = false) {
-    if (!this._pendingStarts.length) return;
     clearTimeout(this._startTimer); this._startTimer = null;
+    clearTimeout(this._startProbe); this._startProbe = null;
+    if (!this._pendingStarts.length) return;
     const pending = this._pendingStarts.splice(0);
     if (!run || !this._running) return;
     if (this._playbackClock()?.error) return this._abortFollowers();
@@ -369,8 +388,7 @@ export class VideoSync {
         if (prior?.master === master && prior.follower === follower)
           delay = nextLoopDelay(prior.delay, prior.samples);
         this.loopTrial.eligible++;
-        if (delay < 22) this.loopTrial.shortened++;
-        this._loopTiming = {master, follower, delay, samples: [], last: 0};
+        this._loopTiming = {master, follower, delay: 22, samples: [], last: 0};
       }
     }
     this._startTogether(clips,t,delay);

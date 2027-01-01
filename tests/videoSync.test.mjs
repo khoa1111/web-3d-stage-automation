@@ -539,7 +539,9 @@ test('late metadata can promote a different clock on explicit replay',()=>{
   s.pause();
 });
 
-function mutedLoops(t,clock=()=>0,trial=true){
+function mutedLoops(t,clock,trial=true){
+  let now=0;
+  clock??=()=>now;
   t.mock.method(performance,'now',clock);
   const {s,a,b,live}=setup();
   if(trial)s.loopTrial={eligible:0,shortened:0};
@@ -552,9 +554,13 @@ function mutedLoops(t,clock=()=>0,trial=true){
     a.dispatchEvent(new Event('ended'));
     assert.ok(!b.paused&&!live.paused);
   }
-  function delay(){
+  function delay(advance=true){
     let ms=0;
-    while(a.paused&&ms<30){t.mock.timers.tick(1);ms++;}
+    while(a.paused&&ms<30){
+      now++;ms++;
+      if(advance&&!b.paused)b.currentTime=ms/1000;
+      t.mock.timers.tick(1);
+    }
     return ms;
   }
   function sample(deltas){
@@ -572,7 +578,7 @@ function mutedLoops(t,clock=()=>0,trial=true){
 }
 
 for(const [name,offsets,expected] of [
-  ['no decoder lead',[-22,-22,-22],0],
+  ['no decoder lead',[-22,-22,-22],4],
   ['small lead',[-12,-12,-12],10],
   ['worst sample',[-11,-10,-9],13],
   ['edge of spread',[-12,-4,-12],18],
@@ -584,9 +590,10 @@ for(const [name,offsets,expected] of [
   const {s,a,b,loop,delay,sample}=mutedLoops(t);
   sample(offsets);
   loop();
-  assert.equal(delay(),expected);
-  assert.equal(a.playbackRate,1);assert.equal(b.playbackRate,1);
   assert.equal(a.currentTime,0);assert.equal(b.currentTime,0);
+  assert.equal(delay(),expected);
+  assert.equal(s.loopTrial.shortened,expected<22?1:0);
+  assert.equal(a.playbackRate,1);assert.equal(b.playbackRate,1);
   s.pause();
 });
 
@@ -616,7 +623,7 @@ test('muted replays learn relative offsets, then restore lead for inconsistent s
   const {s,sample,loop,delay}=mutedLoops(t);
   for(const [offsets,expected] of [
     [[-18,-18,-18],4],[[0,0,0],4],[[7,7,7],11],
-    [[-13,-13,-13],0],[[0,0,0],0],[[1,13,1],22]
+    [[-13,-13,-13],4],[[0,0,0],4],[[1,13,1],22]
   ]){
     sample(offsets);
     loop();
@@ -657,5 +664,81 @@ test('ordinary playback keeps the fixed lead on every muted loop',t=>{
     assert.equal(delay(),22);
     assert.equal(s._loopTiming,null);
   }
+  s.pause();
+});
+
+for(const change of [
+  {currentTime:0},{currentTime:NaN},{currentTime:.041},{readyState:2},
+  {seeking:true},{ended:true},{paused:true},{error:{}},{muted:false},{playbackRate:.9}
+])test('retain the full lead when the follower changes at rewind '+JSON.stringify(change),t=>{
+  const {s,b,loop,delay,sample}=mutedLoops(t);
+  sample([-22,-22,-22]);
+  loop();
+  Object.assign(b,{currentTime:.003},change);
+  assert.equal(delay(false),22);
+  assert.equal(s.loopTrial.shortened,0);
+  assert.equal(s._loopTiming?.delay,22);
+  s.pause();
+});
+
+test('slow rewind keeps the fallback and a recovered follower can qualify again',t=>{
+  const {s,sample,loop,delay}=mutedLoops(t);
+  for(const [advance,expected] of [[false,22],[true,4]]){
+    sample([-22,-22,-22]);
+    loop();
+    assert.equal(delay(advance),expected);
+  }
+  assert.equal(s.loopTrial.shortened,1);
+  s.pause();
+});
+
+test('cancel a pending probe and fallback before starting another pair playback',t=>{
+  const {s,a,b,sample,loop}=mutedLoops(t);
+  sample([-22,-22,-22]);
+  loop();
+  t.mock.timers.tick(2);
+  s.pause();
+  s.play();
+  b.currentTime=.003;
+  t.mock.timers.tick(21);
+  assert.ok(a.paused);
+  t.mock.timers.tick(1);
+  assert.ok(!a.paused);
+  assert.equal(s.loopTrial.shortened,0);
+  s.pause();
+});
+
+test('late probe does not count as a shortened delay',t=>{
+  let now=0;
+  const {s,sample,loop,delay}=mutedLoops(t,()=>now);
+  sample([-22,-22,-22]);
+  loop();
+  now+=24;
+  assert.equal(delay(),22);
+  assert.equal(s.loopTrial.shortened,0);
+  s.pause();
+});
+
+test('seek takes ownership of a pending rewind without restarting twice',t=>{
+  const {s,a,b,sample,loop}=mutedLoops(t);
+  sample([-22,-22,-22]);
+  loop();
+  const play=t.mock.method(a,'play');
+  s.seek(1);
+  t.mock.timers.tick(35);
+  assert.equal(play.mock.callCount(),1);
+  assert.equal(a.currentTime,1);
+  assert.equal(b.currentTime,1);
+  assert.equal(s.loopTrial.shortened,0);
+  s.pause();
+});
+
+test('unmuting the master during the probe window cancels early release',t=>{
+  const {s,a,sample,loop,delay}=mutedLoops(t);
+  sample([-22,-22,-22]);
+  loop();
+  a.muted=false;
+  assert.equal(delay(),22);
+  assert.equal(s.loopTrial.shortened,0);
   s.pause();
 });
