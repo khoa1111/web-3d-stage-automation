@@ -165,6 +165,10 @@ export class VideoSync {
     return master;
   }
 
+  _lostDuration(v) {
+    return !Number.isFinite(v.duration) || v.duration <= 0;
+  }
+
   // A decode failure can clear duration before the error event arrives.
   // Keep the last clock for failure handling, but never use its invalid
   // duration for the timeline UI. refresh() drops detached references.
@@ -172,7 +176,7 @@ export class VideoSync {
     const current = this._master();
     const previous = this._previousClock;
     if (this._running && previous && previous !== current && !previous._isLive &&
-        (!Number.isFinite(previous.duration) || previous.duration <= 0)) {
+        this._lostDuration(previous)) {
       return previous.error ? previous : current;
     }
     this._previousClock = this._running ? current : null;
@@ -230,7 +234,9 @@ export class VideoSync {
     v.play().catch(err => {
       if (err?.name === 'AbortError' || attempt !== this._blocked || !this.videos.includes(v) || (!v._isLive && !this._running)) return;
       this._blocked.add(v);
-      if (this._running && this._master() === v) {
+      // play() can reject before a media error is available.
+      const lostClock = v === this._previousClock && !v._isLive && this._lostDuration(v);
+      if (this._running && (lostClock || this._master() === v)) {
         this._abortFollowers();
       }
     });

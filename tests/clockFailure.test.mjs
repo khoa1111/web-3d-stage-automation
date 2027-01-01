@@ -218,3 +218,39 @@ test('native play establishes the clock before the first animation frame',()=>{
   assert.ok(!live.paused);
   s.pause();
 });
+
+for (const mode of ['lost', 'pending', 'abort', 'retry', 'follower', 'detached', 'promoted']) {
+  test('play rejection after duration loss: '+mode,async()=>{
+    const {s,a,b,c,live,clips}=clocks();
+    s.pause();
+    const target=mode==='follower'?b:a;
+    let rejectStart;
+    target.play=()=>new Promise((_,reject)=>{rejectStart=reject});
+    if(mode==='pending'){
+      a.webkitAudioDecodedByteCount=100;
+      b.webkitAudioDecodedByteCount=0;
+      b.muted=true;
+    }
+    s.play();
+    if(mode==='pending')assert.equal(s._pendingStarts.length,1);
+    delete target.play;
+    if(mode==='promoted'){b.duration=12;s._tick()}
+    target.duration=mode==='pending'?Infinity:NaN;
+    if(mode==='detached'){clips.splice(clips.indexOf(a),1);s.refresh()}
+    if(mode==='retry')s.play();
+    rejectStart({name:mode==='abort'?'AbortError':'NotSupportedError'});
+    await Promise.resolve();
+    assert.ok(!live.paused);
+    if(mode==='lost'||mode==='pending'){
+      assert.ok(!s._running&&!s._raf&&b.paused&&c.paused);
+      assert.equal(s._pendingStarts.length,0);
+      a.duration=9;
+      s.play();
+      s._flushStarts(true);
+      assert.ok(!a.paused&&!b.paused&&!c.paused);
+    }else{
+      assert.ok(s._running&&!c.paused);
+    }
+    s.pause();
+  });
+}
