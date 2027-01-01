@@ -797,7 +797,7 @@ export class SectionsManager {
     // Step 3: rebuild scenes, then per scene restore media (images / videos)
     // and re-attach live streams (stream URL / WHEP) — the latter is what makes
     // a shared link show the feed live on the LEDs.
-    await this._restoreScenes(snap);
+    if (!(await this._restoreScenes(snap))) return;
 
     this.undo.clear();
     toast(t('toast.openedProject', { name: snap.name || fileName }), 'success', 5000);
@@ -897,6 +897,15 @@ export class SectionsManager {
       ? snap.scenes
       : [{ name: 'Scene 01', groups: snap.view?.groups || {} }];
 
+    // A scene change while waiting for a file must also stop the outer
+    // traversal, or it could switch the editor back to an obsolete project.
+    const restoreCurrent = async (media, groups) => {
+      const current = this.editor.captureMapledContext();
+      if (!(await this._restoreGroupMedia(media, current)) || !current()) return false;
+      await this._restoreGroupStreams(groups, current);
+      return current();
+    };
+
     if (sm) {
       const active = Math.min(Math.max(0, snap.activeScene ?? 0), sceneSnaps.length - 1);
       sm.setScenes(this._buildScenes(sceneSnaps), active);
@@ -906,16 +915,15 @@ export class SectionsManager {
       const order = sceneSnaps.map((_, i) => i).filter((i) => i !== active).concat(active);
       for (const i of order) {
         sm.go(i, true); // make scene i the editor's active groups
-        await this._restoreGroupMedia(entries.filter((e) => e.scene === i));
-        await this._restoreGroupStreams(sceneSnaps[i].groups);
+        if (!(await restoreCurrent(entries.filter(e => e.scene === i), sceneSnaps[i].groups))) return false;
       }
     } else {
       // No scene manager: restore everything into the single live group map.
-      await this._restoreGroupMedia(entries);
-      await this._restoreGroupStreams(sceneSnaps[0].groups);
+      if (!(await restoreCurrent(entries, sceneSnaps[0].groups))) return false;
     }
 
     if (snap.view?.activeGroup != null) this.editor.setActiveGroup(snap.view.activeGroup);
+    return true;
   }
 
   // Build scene objects (name + group-state Map, media filled in later) from the
@@ -939,27 +947,50 @@ export class SectionsManager {
   }
 
   // Load embedded/served media files into the editor's CURRENT (active) groups.
-  async _restoreGroupMedia(entries) {
-    for (const e of entries) {
-      try {
-        const res = await this._fetchAssetWithRetry(e.data);
-        if (!res) throw new Error('media asset unavailable');
-        const blob = await res.blob();
-        const file = new File([blob], e.name || 'media', { type: e.type || '' });
-        this.editor.setActiveGroup(e.group);
-        await this._hooks.loadMapledFromFile?.(file);
-      } catch (err) {
-        console.warn(`Could not restore media for group "${e.group}":`, err);
+  async _restoreGroupMedia(entries, current = this.editor.captureMapledContext()) {
+    if (!current()) return false;
+    // Reserve queued groups before the first fetch. Duplicate keys are
+    // already superseded by the editor's most recent request for each key.
+    const reservations = entries.map(e => this.editor.beginMapledImport(e.group));
+    try {
+      for (let i = 0; i < entries.length; i++) {
+        const e = entries[i];
+        const request = reservations[i];
+        if (!current()) return false;
+        if (!request.current()) continue;
+        try {
+          const res = await this._fetchAssetWithRetry(e.data);
+          if (!current()) return false;
+          if (!request.current()) continue;
+          if (!res) throw new Error('media asset unavailable');
+          const blob = await res.blob();
+          if (!current()) return false;
+          if (!request.current()) continue;
+          this.editor.setActiveGroup(e.group);
+          if (!current()) return false;
+          if (!request.current() || this.editor.activeGroup !== e.group) continue;
+          await this._hooks.loadMapledFromFile?.(
+            new File([blob], e.name || 'media', { type: e.type || '' })
+          );
+        } catch (err) {
+          if (current()) console.warn(`Could not restore media for group "${e.group}":`, err);
+        }
       }
+      return current();
+    } finally {
+      reservations.forEach(r => r.finish());
     }
   }
 
   // Reconnect live streams for the CURRENT (active) scene's groups.
-  async _restoreGroupStreams(groupsSnap) {
+  async _restoreGroupStreams(groupsSnap, current = this.editor.captureMapledContext()) {
     for (const [name, g] of Object.entries(groupsSnap || {})) {
+      if (!current()) return;
       if (!g.streamUrl) continue;
       try {
         this.editor.setActiveGroup(name);
+        if (!current()) return;
+        if (this.editor.activeGroup !== name) continue;
         await this._hooks.loadMapledFromUrl?.(name, g.streamUrl, g.streamKind);
       } catch (e) {
         console.warn(`Could not reconnect stream for group "${name}":`, e);
@@ -1021,7 +1052,7 @@ export class SectionsManager {
           }
         }
         this._apply(snap);
-        await this._restoreScenes(snap);
+        if (!(await this._restoreScenes(snap))) return;
         const missing = this.ledManager.list().filter(led => !led._mesh).length;
         if (missing) toast(`Could not reconnect ${missing} LED(s). Reopen with the original model.`, 'warn', 7000);
         else toast('Session restored. Reload the mapled image/video if needed.', 'success', 5000);
