@@ -6,6 +6,7 @@ import { MapledOverlay3D } from './mapledOverlay3d.js';
 
 import { bindContextRecovery, renderPreview } from './renderPreview.mjs';
 
+import { releaseModelResources } from './modelResources.mjs';
 import {followFrames} from './followFrames.mjs';
 
 export class Viewer3D extends EventTarget {
@@ -70,7 +71,7 @@ export class Viewer3D extends EventTarget {
     this._wireframe = false;
     this._backface = true; // true = cull backfaces (FrontSide), default for imported single-sided geometry
     this._darkMode = true;              // override all model materials to flat dark gray (default on)
-    this._darkOrig = new Map();         // material -> { color, map } captured before override
+    this._darkOrig = new WeakMap();         // material -> { color, map } captured before override
 
     // Highlight set: objects the user has clicked/marked in the 3D view as a
     // *selection* (not yet LEDs). The "+LEDs" button converts these to LEDs.
@@ -351,18 +352,11 @@ export class Viewer3D extends EventTarget {
     this.setLedOnly(false);
     if (this.modelRoot) {
       this.scene.remove(this.modelRoot);
-      this.modelRoot.traverse((o) => {
-        if (o.isMesh) {
-          o.geometry?.dispose?.();
-          if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose?.());
-          else o.material?.dispose?.();
-        }
-      });
+      releaseModelResources(this.modelRoot, root, this._darkOrig);
     }
 
     this.modelRoot = root;
     this.scene.add(root);
-    this._darkOrig.clear(); // old materials are gone; drop stale capture entries
 
     // Catalog all meshes for picking / highlighting; ensure shadows.
     this._allMeshes = [];

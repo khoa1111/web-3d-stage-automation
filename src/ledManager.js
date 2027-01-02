@@ -19,6 +19,27 @@ const _scale = new THREE.Vector3();
 
 const DEFAULT_PIXEL_PITCH = 3.9; // mm – common indoor pitch.
 
+// Use the same temporary material for new and restored marks. The imported
+// material can be an array, so its constructor is not a marker factory.
+function markLed(record, mesh) {
+  const original = mesh.material;
+  const color = hslToHex(record.color);
+  const mark = new THREE.MeshStandardMaterial({
+    color, emissive: color, emissiveIntensity: 0.55, transparent: true, opacity: 0.92,
+  });
+  mark.name = `LED_Mark_${record.id}`;
+  record._mesh = mesh;
+  record._origMaterial = original;
+  mesh.material = mark;
+  let released = false;
+  record.restoreOriginalMaterial = () => {
+    if (released) return;
+    released = true;
+    if (mesh.material === mark) mesh.material = original;
+    mark.dispose();
+  };
+}
+
 export class LedManager extends EventTarget {
   constructor() {
     super();
@@ -60,6 +81,9 @@ export class LedManager extends EventTarget {
   }
 
   setModelRoot(root) {
+    // Reattach originals before the viewer releases the outgoing model.
+    // restoreBreaks also disposes the generated part geometries.
+    if (this.objectBreaks.size) restoreBreaks(this._modelRoot, this.objectBreaks, []);
     this.objectBreaks.clear();
     this._modelRoot = root;
     this.clear();
@@ -200,22 +224,7 @@ export class LedManager extends EventTarget {
       locked: false,
     });
 
-    // Tint the original mesh so the user sees what's been marked.
-    record._origMaterial = mesh.material;
-    const ledMat = new THREE.MeshStandardMaterial({
-      color: hslToHex(color),
-      emissive: hslToHex(color),
-      emissiveIntensity: 0.55,
-      transparent: true,
-      opacity: 0.92,
-    });
-    ledMat.name = `LED_Mark_${id}`;
-    mesh.material = ledMat;
-    record.restoreOriginalMaterial = () => {
-      if (record._origMaterial) mesh.material = record._origMaterial;
-    };
-    record._mesh = mesh;
-
+    markLed(record, mesh);
     this.leds.set(id, record);
     this._byMesh.set(mesh.uuid, record);
     this._emit('change');
@@ -637,25 +646,8 @@ export class LedManager extends EventTarget {
       const item = { group: '', locked: false, ...rawItem };
       const mesh = matches.get(item.id);
       if (mesh) {
-        // Re-tint mesh, keeping the same material color from the snapshot.
-        const origMat = mesh.material;
-        const ledMat = new (origMat.constructor)({
-          color: hslToHex(item.color),
-          emissive: hslToHex(item.color),
-          emissiveIntensity: 0.55,
-          transparent: true,
-          opacity: 0.92,
-        });
-        ledMat.name = `LED_Mark_${item.id}`;
-        mesh.material = ledMat;
-        const rec = {
-          ...item,
-          meshUuid: mesh.uuid,
-          meshPath: this.meshPath(mesh),
-          _origMaterial: origMat,
-          _mesh: mesh,
-          restoreOriginalMaterial: () => { if (origMat) mesh.material = origMat; },
-        };
+        const rec = { ...item, meshUuid: mesh.uuid, meshPath: this.meshPath(mesh) };
+        markLed(rec, mesh);
         this.leds.set(item.id, rec);
         this._byMesh.set(mesh.uuid, rec);
       } else {
