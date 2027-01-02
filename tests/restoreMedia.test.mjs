@@ -605,3 +605,101 @@ test('a complete remote body is read once and returned without copying',async t=
   assert.equal(await result.blob(),data);
   assert.equal(reads,1);
 });
+
+function idleClock(t) {
+  t.mock.timers.enable({apis:['setTimeout','Date'],now:0});
+  t.mock.method(performance,'now',()=>Date.now());
+  return async ms=>{ t.mock.timers.tick(ms); await flush(); };
+}
+
+for(const phase of ['headers','body'])for(const action of ['recover','replace','scene','exhaust']){
+  test('idle '+phase+' during restore: '+action,async t=>{
+    const tick=idleClock(t);
+    const {store,entries,loads,editor}=fixture(false);
+    const failed=[],attempts=[];
+    const warning=t.mock.method(console,'warn',()=>{});
+    entries[0].data='/synthetic/first';
+    t.mock.method(globalThis,'fetch',async(url,{signal})=>{
+      attempts.push(signal);
+      if(attempts.length>1&&action==='recover')return new Response('ready');
+      if(phase==='headers')return new Promise((_,reject)=>{
+        signal.addEventListener('abort',()=>reject(signal.reason),{once:true});
+      });
+      return new Response(new ReadableStream({start(c){
+        c.enqueue(new Uint8Array([11]));
+        signal.addEventListener('abort',()=>c.error(signal.reason),{once:true});
+      }}));
+    });
+    const task=store._restoreGroupMedia(entries,undefined,key=>failed.push(key));
+    await flush();
+    await tick(29999);
+    assert.equal(attempts[0].aborted,false);
+    await tick(1);
+    assert.equal(attempts[0].aborted,true);
+    if(action==='replace')editor.setMapledImage({},{name:'new'},null,false,'');
+    if(action==='scene')editor.setGroupsMap(new Map());
+    await tick(399);assert.equal(attempts.length,1);
+    await tick(1);
+    if(action==='exhaust'){
+      assert.equal(attempts.length,2);
+      assert.equal(attempts[1].aborted,false);
+      await tick(30000);assert.equal(attempts[1].aborted,true);
+    }
+    assert.equal(await task,action!=='scene');
+    await tick(60000);
+    assert.equal(attempts.length,['replace','scene'].includes(action)?1:2);
+    assert.deepEqual(failed,action==='exhaust'?['']:[]);
+    assert.equal(warning.mock.callCount(),failed.length);
+    assert.deepEqual(loads,action==='scene'?[]:action==='recover'?['one','two']:['two']);
+    if(action==='replace')assert.equal(editor.getGroupsMap().get('')._sourceFile.name,'new');
+    assert.equal(editor._pendingImports.size,0);
+  });
+}
+
+test('continuous progress extends the deadline without changing media bytes',async t=>{
+  const tick=idleClock(t);
+  const {store}=fixture(false);
+  let controller,signal;
+  const fetch=t.mock.method(globalThis,'fetch',async(url,opts)=>{
+    signal=opts.signal;
+    return new Response(new ReadableStream({start(c){controller=c}}),{headers:{'Content-Type':'video/mp4'}});
+  });
+  const parent=new AbortController();
+  const task=store._fetchAssetWithRetry('/synthetic/large',5,parent.signal);
+  await flush();
+  for(let i=0;i<8;i++){
+    await tick(24000);
+    assert.equal(signal.aborted,false);
+    controller.enqueue(Uint8Array.of(i));
+    await flush();
+  }
+  controller.close();
+  const file=await (await task).blob();
+  assert.equal(file.type,'video/mp4');
+  assert.deepEqual([...new Uint8Array(await file.arrayBuffer())],[0,1,2,3,4,5,6,7]);
+  await tick(90000);
+  assert.equal(signal.aborted,false);
+  assert.equal(fetch.mock.callCount(),1);
+});
+
+test('a browser without stream transforms keeps cancellation during a slow body',async t=>{
+  const tick=idleClock(t);
+  const {store}=fixture(false);
+  const desc=Object.getOwnPropertyDescriptor(AbortSignal,'any');
+  Object.defineProperty(AbortSignal,'any',{value:undefined,configurable:true});
+  t.after(()=>Object.defineProperty(AbortSignal,'any',desc));
+  const parent=new AbortController();
+  let child;
+  t.mock.method(globalThis,'fetch',async(url,{signal})=>{
+    child=signal;
+    return {ok:true,blob:()=>new Promise((_,reject)=>{
+      signal.addEventListener('abort',()=>reject(signal.reason),{once:true});
+    })};
+  });
+  const task=store._fetchAssetWithRetry('/synthetic/legacy',5,parent.signal);
+  await flush();await tick(90000);
+  assert.equal(child.aborted,false);
+  parent.abort();
+  assert.equal(child.aborted,true);
+  assert.equal(await task,null);
+});

@@ -46,6 +46,35 @@ function waitForRetry(ms, signal) {
   });
 }
 
+// Limit silence, not the duration of a large download. Keep one timer per
+// attempt and only move the deadline as chunks arrive.
+function watchAsset(parent) {
+  const idleMs = 30000;
+  const local = new AbortController();
+  let deadline = performance.now() + idleMs;
+  function check() {
+    const left = deadline - performance.now();
+    if (left > 0) timer = setTimeout(check, Math.ceil(left));
+    else local.abort(new DOMException('Asset download stalled', 'TimeoutError'));
+  }
+  let timer = setTimeout(check, idleMs);
+  const forward = () => local.abort(parent.reason);
+  let signal = local.signal;
+  if (parent) {
+    if (AbortSignal.any) signal = AbortSignal.any([parent, signal]);
+    else parent.addEventListener('abort', forward, {once:true});
+  }
+  return {
+    signal,
+    progress() { deadline = performance.now() + idleMs; },
+    stopTimer() { clearTimeout(timer); },
+    stop() {
+      clearTimeout(timer);
+      parent?.removeEventListener('abort', forward);
+    }
+  };
+}
+
 const AUTOSAVE_KEY = 'fs.stage.autosave.current';
 
 // Minimal attribute escaper for values interpolated into dialog markup.
@@ -856,23 +885,46 @@ export class SectionsManager {
     const embedded = typeof url === 'string' && url.startsWith('data:');
     const limit = embedded ? 1 : attempts;
     let delay = 400;
+    let stalls = 0;
     for (let i = 0; i < limit; i++) {
       if (signal?.aborted) return null;
+      const watch = embedded ? null : watchAsset(signal);
       try {
-        const r = await fetch(url, embedded ? { signal } : { cache: 'no-store', signal });
+        const r = await fetch(url, embedded ? { signal } : { cache: 'no-store', signal: watch.signal });
         if (signal?.aborted) return null;
+        if (watch?.signal.aborted) throw watch.signal.reason;
         if (r.ok) {
           if (embedded) return r;
           // Headers can arrive before a connection drops. Read the body
           // within the same retry budget and reuse the completed Blob.
-          const blob = await r.blob();
+          watch.progress();
+          let source = r;
+          if (r.body?.pipeThrough && typeof TransformStream === 'function') {
+            const body = r.body.pipeThrough(new TransformStream({
+              transform(chunk, controller) {
+                if (chunk.byteLength) watch.progress();
+                controller.enqueue(chunk);
+              }
+            }));
+            source = new Response(body, { headers: r.headers });
+          } else {
+            // Without progress events, only time out the wait for headers.
+            watch.stopTimer();
+          }
+          const blob = await source.blob();
           if (signal?.aborted) return null;
+          if (watch.signal.aborted) throw watch.signal.reason;
           return { blob: async () => blob };
         }
+        r.body?.cancel().catch(() => {});
         // 404 / 5xx right after publish → not readable yet; back off and retry.
         if (r.status !== 404 && r.status < 500) return null;
       } catch {
         if (signal?.aborted) return null;
+        // Allow one recovery from inactivity before moving to the next group.
+        if (watch?.signal.aborted && ++stalls >= 2) return null;
+      } finally {
+        watch?.stop();
       }
       if (i < limit - 1 && !(await waitForRetry(delay, signal))) return null;
       delay = Math.min(delay * 2, 3000);
