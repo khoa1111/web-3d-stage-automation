@@ -470,3 +470,26 @@ for (const multi of [false,true]) {
     assert.equal(await store._restoreScenes(snap),false);
   });
 }
+
+for (const multi of [false,true]) {
+  test('playback override survives later sources but expires on the next restore, multi='+multi,async()=>{
+    const {store,snap,loads}=fixture(multi);
+    let revision=0, starts=0;
+    store._hooks.capturePlaybackIntent=()=>{
+      const saved=revision;
+      return ()=>saved===revision;
+    };
+    store._hooks.playRestored=()=>starts++;
+    const load=store._hooks.loadMapledFromFile;
+    store._hooks.loadMapledFromFile=async file=>{
+      const media=await load(file);
+      if(loads.length===1)revision++;
+      return media;
+    };
+    assert.equal(await store._restoreScenes(snap),true);
+    assert.deepEqual(loads,multi?['one','two','three']:['one','two']);
+    assert.equal(starts,0);
+    assert.equal(await store._restoreScenes(snap),true);
+    assert.equal(starts,1);
+  });
+}

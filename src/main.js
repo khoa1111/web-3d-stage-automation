@@ -37,6 +37,11 @@ const sections = new SectionsManager(ledManager, viewer, editor, undo, {
   loadModelFromFile: (file) => handle3DFile(file, true),
   loadMapledFromFile: (file) => loadMapledFile(file,true),
   loadMapledFromUrl: (groupName, url, kind) => loadMapledFromUrl(groupName, url, kind, true),
+  capturePlaybackIntent: () => videoSync.capturePlaybackIntent(),
+  alignRestored: restored => {
+    videoSync.refresh();
+    videoSync.alignRestored(restored);
+  },
   playRestored,
   getScenes: () => scenes, // SceneManager (declared below); read at save/load time
 });

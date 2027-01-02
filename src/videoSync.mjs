@@ -53,6 +53,8 @@ function nextLoopDelay(delay, samples) {
 export class VideoSync {
   constructor(editor, $, formatTime) {
     this.editor=editor;
+    this._intentSeq = 0;
+    this._reviewClock = null;
     this.formatTime=formatTime;
     this._blocked=new WeakSet();
     this._failedSeeks = new WeakSet();
@@ -109,6 +111,7 @@ export class VideoSync {
     }
     this._cleanupListeners();
     this.videos = vs;
+    if (!seen.has(this._reviewClock)) this._reviewClock = null;
     if (!seen.has(this._previousClock)) this._previousClock = null;
     if (this._waitingClock && this._waitingClock !== this._master()) this._waitingClock = null;
     this._flushStarts(true);
@@ -338,7 +341,16 @@ export class VideoSync {
     this._startTick();
   }
 
+  // A slow project restore must respect playback commands issued while
+  // groups load. Refreshing the list of videos leaves this check intact.
+  capturePlaybackIntent() {
+    const seq = this._intentSeq;
+    return () => this._intentSeq === seq;
+  }
+
   play() {
+    this._intentSeq++;
+    this._reviewClock = null;
     this._previousClock = null;
     this._failedSeeks = new WeakSet();
     this._playTimeline();
@@ -397,6 +409,7 @@ export class VideoSync {
   }
 
   pause() {
+    this._intentSeq++;
     this._loopTiming = null;
     this._flushStarts();
     this._running = false;
@@ -405,7 +418,22 @@ export class VideoSync {
     for (const v of this.videos) v.pause();
 
     // Freeze the review frame against the paused master, not the last RAF.
-    const master = this._master();
+    this._reviewClock = this._master();
+    this._alignPaused(this._reviewClock);
+    this._renderControls();
+  }
+
+  // A longer clip may have become the master after the user paused or
+  // scrubbed. Keep the original review position if the scene still owns it.
+  alignRestored(restored) {
+    const clock = this._reviewClock;
+    if (!clock || this._running || !this.videos.includes(clock)) return;
+    if (!this.videos.every(v => v.paused && restored.has(v))) return;
+    this._alignPaused(clock);
+    this._renderControls();
+  }
+
+  _alignPaused(master) {
     const t = master?.currentTime;
     if (master && !master.error && Number.isFinite(t) && t >= 0) {
       for (const v of this._timeline()) {
@@ -415,7 +443,6 @@ export class VideoSync {
         this._seekFollower(v, target);
       }
     }
-    this._renderControls();
   }
 
   toggle() {
@@ -425,6 +452,8 @@ export class VideoSync {
 
   seek(time) {
     if (!Number.isFinite(time)) return;
+    this._intentSeq++;
+    this._reviewClock = null;
     const t = Math.max(0, Math.min(this.duration(), time));
     const master = this._playbackClock();
     if (master?.error) {
@@ -458,6 +487,7 @@ export class VideoSync {
         if (moving && v.paused) this._start(v);
       }
     }
+    if (!moving) this._reviewClock = master;
     if (delayedClock) this._start(master);
     if (moving) this._startTick();
     this._renderControls();

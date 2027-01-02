@@ -742,3 +742,56 @@ test('unmuting the master during the probe window cancels early release',t=>{
   assert.equal(s.loopTrial.shortened,0);
   s.pause();
 });
+
+for (const command of ['pause','toggle','seek','play']) {
+  test('a '+command+' command supersedes pending restore playback',()=>{
+    const {s}=setup();
+    const unchanged=s.capturePlaybackIntent();
+    s.refresh();
+    s.visibilityChanged(true);
+    s.visibilityChanged(false);
+    s.seek(NaN);
+    assert.ok(unchanged());
+    if (command==='seek') s.seek(1);
+    else s[command]();
+    s.refresh();
+    assert.equal(unchanged(),false);
+    const next=s.capturePlaybackIntent();
+    assert.equal(unchanged(),false);
+    assert.ok(next());
+    s.pause();
+    assert.equal(next(),false);
+  });
+}
+
+for (const action of ['pause','scrub','manual','removed','live','playing','shorter','failed']) {
+  test('late clip after a review command: '+action,()=>{
+    const {s,a,b,live}=setup();
+    const group=[a];
+    s.editor.groupsWithState=()=>group.map((image,i)=>[i,{image}]);
+    s.refresh();
+    if(action==='pause'){
+      s.play();
+      a.currentTime=4;
+      s.pause();
+    }else s.seek(4);
+    if(action==='removed'){
+      group.length=0;
+      s.refresh();
+      group.push(a);
+    }
+    if(action==='playing')s.play();
+    const late=action==='live'?live:b;
+    if(action!=='live'&&action!=='shorter')late.duration=9;
+    if(action==='failed')a.error={code:3};
+    group.push(late);
+    s.refresh();
+    s.alignRestored(new Set(action==='manual'?[a]:group));
+    const aligned=action==='pause'||action==='scrub';
+    assert.equal(late.currentTime,aligned?4:action==='shorter'?2.99:0);
+    if(aligned)assert.equal(s.currentTime(),4);
+    assert.ok(late.paused);
+    assert.equal(a.paused,action!=='playing');
+    assert.equal(a.currentTime,4);
+  });
+}

@@ -61,7 +61,7 @@ export class SectionsManager {
     this.viewer = viewer;
     this.editor = editor;
     this.undo = undo;
-    this._hooks = hooks; // { getModelFile, loadModelFromFile, loadMapledFromFile, loadMapledFromUrl, playRestored, getScenes }
+    this._hooks = hooks; // { getModelFile, loadModelFromFile, loadMapledFromFile, loadMapledFromUrl, capturePlaybackIntent, alignRestored, playRestored, getScenes }
     this._autoTimer = null;
     this._dlgRestore = document.getElementById('dlg-restore');
     this._dlgProjects = document.getElementById('dlg-projects');
@@ -924,6 +924,7 @@ export class SectionsManager {
   // Rebuild every scene, then per scene restore its media + live streams. Works
   // for single-scene and legacy projects too (they collapse to one scene).
   async _restoreScenes(snap, report) {
+    const playbackUnchanged = this._hooks.capturePlaybackIntent?.();
     const sm = this._hooks.getScenes?.();
     const entries = this._mediaEntries(snap.assets?.media);
     const sceneSnaps = Array.isArray(snap.scenes) && snap.scenes.length
@@ -970,7 +971,10 @@ export class SectionsManager {
 
     if (snap.view?.activeGroup != null) this.editor.setActiveGroup(snap.view.activeGroup);
     if (!current()) return false;
-    if (restored.size) this._hooks.playRestored?.(restored);
+    if (restored.size) {
+      if (playbackUnchanged && !playbackUnchanged()) this._hooks.alignRestored?.(restored);
+      else this._hooks.playRestored?.(restored);
+    }
     return true;
   }
 
