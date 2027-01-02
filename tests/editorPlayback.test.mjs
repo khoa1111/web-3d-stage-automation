@@ -214,3 +214,57 @@ for (const mode of ['group', 'master', 'volume', 'already audible', 'benchmark']
     sync.pause();
   });
 }
+
+for (const action of ['group mute','group unmute','master mute','master unmute','volume zero','volume up',
+    'unchanged','other group','paused','waiting','expired','failed seek','decode error','removed','denied again']) {
+  test('policy-blocked follower and audio controls: '+action,async()=>{
+    const {e,a,b}=setup();
+    const controls=()=>({classList:{toggle(){},remove(){}},addEventListener(){}});
+    const sync=new VideoSync(e,controls,String);
+    e.setGroupAudio('wing',action!=='group unmute');
+    e.setMasterVolume(.55);
+    if(action==='master unmute'||action==='volume up')e.setMasterAudio(false);
+    sync.refresh();
+    let attempts=0;
+    b.play=()=>{
+      attempts++;
+      if(attempts===1||action==='denied again'){
+        return Promise.reject({name:action==='decode error'?'NotSupportedError':'NotAllowedError'});
+      }
+      return Clip.prototype.play.call(b);
+    };
+    sync.play();
+    await Promise.resolve();
+    assert.ok(!a.paused&&b.paused&&sync._blocked.has(b));
+    a.currentTime=action==='expired'?4:1.25;
+    if(action==='removed'){e.forgetGroup('wing');sync.refresh()}
+    if(action==='paused')sync.pause();
+    if(action==='waiting'){a.readyState=1;a.dispatchEvent(new Event('waiting'))}
+    if(action==='failed seek')Object.defineProperty(b,'currentTime',{get(){return 0},set(){throw Error('detached')}});
+    switch(action){
+      case 'group unmute':e.setGroupAudio('wing',true);break;
+      case 'other group':e.setGroupAudio('',true);break;
+      case 'volume zero':e.setMasterVolume(0);break;
+      case 'unchanged':case 'volume up':e.setMasterVolume(.4);break;
+      case 'master unmute':e.setMasterAudio(true);break;
+      case 'master mute':case 'removed':e.setMasterAudio(false);break;
+      default:e.setGroupAudio('wing',false);
+    }
+    const retry=['group mute','group unmute','master mute','master unmute','volume zero','volume up','denied again'].includes(action);
+    assert.equal(attempts,retry?2:1);
+    await Promise.resolve();
+    if(retry){
+      assert.equal(b.currentTime,1.25);
+      assert.equal(b.paused,action==='denied again');
+      assert.equal(b.muted,!['group unmute','master unmute','volume up'].includes(action));
+      assert.equal(sync._blocked.has(b),action==='denied again');
+    }
+    if(action==='denied again'){
+      for(let i=0;i<10;i++){e.setMasterVolume(.4);sync._tick()}
+      assert.equal(attempts,2);
+    }
+    assert.equal(a.paused,action==='paused');
+    assert.equal(a.currentTime,action==='expired'?4:1.25);
+    sync.pause();
+  });
+}

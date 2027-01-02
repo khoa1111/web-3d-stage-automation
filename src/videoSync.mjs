@@ -56,7 +56,7 @@ export class VideoSync {
     this._intentSeq = 0;
     this._reviewClock = null;
     this.formatTime=formatTime;
-    this._blocked=new WeakSet();
+    this._blocked = new WeakMap();
     this._failedSeeks = new WeakSet();
 
     this._nextAlign=new WeakMap();
@@ -67,6 +67,12 @@ export class VideoSync {
     this._loopTiming = null;
     this._waitingClock = null;
     if (typeof editor?.addEventListener === 'function') {
+      editor.addEventListener('group-audio-toggled', ({ detail }) => {
+        this._retryAudio(editor.getVideoFor(detail.group));
+      });
+      editor.addEventListener('master-audio-changed', () => {
+        for (const video of this.videos) this._retryAudio(video);
+      });
       editor.addEventListener('before-video-unmute', ({ detail: video }) => {
         this._loopTiming = null;
         if (this._pendingStarts.includes(video)) this._flushStarts(true);
@@ -258,15 +264,35 @@ export class VideoSync {
     if (!v._isLive && v.error) return;
     if (!v.paused || this._blocked.has(v) || this._failedSeeks.has(v)) return;
     const attempt = this._blocked;
+    const muted = v.muted;
     v.play().catch(err => {
       if (err?.name === 'AbortError' || attempt !== this._blocked || !this.videos.includes(v) || (!v._isLive && !this._running)) return;
-      this._blocked.add(v);
+      // Only a policy denial may be retried when the effective mute changes.
+      this._blocked.set(v, err?.name === 'NotAllowedError' ? muted : null);
       // play() can reject before a media error is available.
       const lostClock = v === this._previousClock && !v._isLive && this._lostDuration(v);
       if (this._running && (lostClock || this._master() === v)) {
         this._abortFollowers();
       }
     });
+  }
+
+  // A sound control can give a policy-blocked LED clip another chance to
+  // join the running timeline. Never restart the group or an idle transport.
+  _retryAudio(v) {
+    const deniedMute = this._blocked.get(v);
+    if (typeof deniedMute !== 'boolean' || deniedMute === v.muted) return;
+    if (!this._running || this._waitingClock || !this.videos.includes(v)) return;
+    if (!v.paused || v._isLive || v.ended || v.error || this._lostDuration(v) ||
+        this._failedSeeks.has(v)) return;
+    const master = this._master();
+    if (!master || master === v || master.paused || master.ended || master.error ||
+        master.readyState < 3 || master.seeking) return;
+    const t = master.currentTime;
+    if (!Number.isFinite(t) || t < 0 || t >= v.duration) return;
+    if (!this._seekFollower(v, t)) return;
+    this._blocked.delete(v);
+    this._start(v);
   }
 
   _abortFollowers() {
@@ -363,7 +389,7 @@ export class VideoSync {
     this._loopTiming = null;
     if (!this.videos.length) return;
     const timeline = this._timeline();
-    this._blocked = new WeakSet();
+    this._blocked = new WeakMap();
     this._running=timeline.length>0;
     const master=this._playbackClock();
     if (this._waitingClock !== master) this._waitingClock = null;
