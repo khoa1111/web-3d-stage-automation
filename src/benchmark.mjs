@@ -10,30 +10,34 @@ export function qualityDelta(a, b) {
   return { total, dropped, percent: dropped / total * 100 };
 }
 
-export function measureDrops(video) {
+function readDropsSinceStart(video) {
   const snap = () => {
     try { const q = video.getVideoPlaybackQuality(); return q ? [q.totalVideoFrames, q.droppedVideoFrames] : null; }
     catch { return null; }
   };
   const a = snap();
-  let cache;
   return seconds => {
-    if (cache !== undefined) return cache;
     const d = qualityDelta(a, snap());
-    cache = d
+    let report = d
       ? `dropped ${d.dropped}/${d.total} (${d.percent < 1 && d.percent.toFixed(3) === "1.000" ? "<1" : d.percent.toFixed(3)}%, ${d.percent < 1 ? 'under' : 'at least'} 1%)`
       : 'quality unavailable';
     if (d && Number.isFinite(seconds) && seconds > 0) {
       const rate = (d.total - d.dropped) / seconds;
       const rounded = rate.toFixed(2);
-      cache += ' · ' + (rate < 25 && rounded === '25.00' ? '<25' : rounded) + ' non-dropped frames/s';
+      report += ' · ' + (rate < 25 && rounded === '25.00' ? '<25' : rounded) + ' non-dropped frames/s';
     }
-    return cache;
+    return report;
   };
 }
 
-function measurePair(master, short) {
-  const [sM, sW] = [measureDrops(master), measureDrops(short)];
+export function measureDrops(video) {
+  const read = readDropsSinceStart(video);
+  let cache;
+  return seconds => cache ??= read(seconds);
+}
+
+function measurePair(master, short, measure = measureDrops) {
+  const [sM, sW] = [measure(master), measure(short)];
   return seconds => `Master ${sM(seconds)} | Follower ${sW()} (browser counters only)`;
 }
 
@@ -231,6 +235,31 @@ function observeRestarts(master) {
   return { get loops() { return loops; }, report, dispose };
 }
 
+function reportPlayback(seconds, clocks, restarts, drops) {
+  const {valid, skipped, held, over40, maxMs} = clocks.report();
+  if (!valid || !restarts.loops) return '';
+  return seconds.toFixed(2) + ' s · ' + restarts.loops + ' loops · ' +
+    valid + ' clock samples · ' + skipped + ' skipped · ' + held + ' held · ' +
+    over40 + ' over 40 ms · peak ' + maxMs.toFixed(2) + ' ms' +
+    ' · ' + drops(seconds) + ' · ' + restarts.report();
+}
+
+// Keep a single snapshot from a healthy tick. Never read counters after
+// visibility loss or mix interrupted runs into the completed results.
+function makeCheckpoint(clocks, restarts, drops) {
+  let lastBucket = 0, checkpoint = '';
+  return elapsedMs => {
+    const seconds = elapsedMs / 1000;
+    const bucket = Math.floor(seconds / 30);
+    if (bucket > lastBucket) {
+      lastBucket = bucket;
+      const report = reportPlayback(seconds, clocks, restarts, drops);
+      if (report) checkpoint = ' · Partial only · ' + report;
+    }
+    return checkpoint;
+  };
+}
+
 // Dev sample only. Keep normal VideoSync loop, trim and seek corrections enabled.
 export function mountSoak(sync, viewer) {
   const master = sync._master(), follower = sync._timeline().find(v => v !== master);
@@ -266,7 +295,7 @@ export function mountSoak(sync, viewer) {
       return;
     }
     const clocks = observeClocks(master, follower);
-    const drops = measurePair(master, follower);
+    const drops = measurePair(master, follower, readDropsSinceStart);
     const trial = adaptive.checked ? {eligible: 0, shortened: 0} : null;
     if (trial) sync.loopTrial = trial;
     adaptive.disabled = true;
@@ -274,6 +303,8 @@ export function mountSoak(sync, viewer) {
     const startTime = performance.now(), wallStart = Date.now();
     let lastTime = startTime, lastProgress = startTime, previous = 0, lastSecond = -1;
     const restarts = observeRestarts(master);
+    const checkpoint = makeCheckpoint(clocks, restarts, drops);
+    let partial = '';
     // A moving master can hide a stalled second LED. Require forward motion
     // within each completed loop, excluding the shorter clip's final hold.
     let loop = 0, lastFollower, advanced = false, lastAdvance = startTime;
@@ -304,7 +335,7 @@ export function mountSoak(sync, viewer) {
     const incomplete = reason => {
       const seconds = Math.floor((lastProgress - startTime) / 1000);
       stop?.('Incomplete · ' + reason + ' · ' + seconds + ' s · ' +
-        restarts.loops + (restarts.loops === 1 ? ' loop' : ' loops'));
+        restarts.loops + (restarts.loops === 1 ? ' loop' : ' loops') + partial);
     };
     const interrupt = event => incomplete(event.type === 'webglcontextlost'
       ? 'Context lost' : 'Visibility changed');
@@ -331,18 +362,16 @@ export function mountSoak(sync, viewer) {
       if (failure) return incomplete(failure);
       if (sec !== lastSecond) {
         lastSecond = sec;
+        if (elapsed < 900000) partial = checkpoint(elapsed);
         status.textContent = label + ' · ' + sec + ' / 900 s · ' + restarts.loops + ' loops';
       }
       if (elapsed < 900000) return;
       if (!tracked()) return incomplete('Texture detached');
       if (master.paused && !master.ended) return incomplete('Master paused');
-      const {valid, skipped, held, over40, maxMs} = clocks.report();
-      if (!valid || !restarts.loops) return incomplete('Insufficient playback data');
+      const result = reportPlayback(elapsed / 1000, clocks, restarts, drops);
+      if (!result) return incomplete('Insufficient playback data');
       const row = document.createElement('li');
-      row.textContent = label + ' · ' + (elapsed / 1000).toFixed(2) + ' s · ' + restarts.loops + ' loops · ' +
-        valid + ' clock samples · ' + skipped + ' skipped · ' + held + ' held · ' +
-        over40 + ' over 40 ms · peak ' + (valid ? maxMs.toFixed(2) + ' ms' : 'unavailable') +
-        ' · ' + drops(elapsed / 1000) + ' · ' + restarts.report();
+      row.textContent = label + ' · ' + result;
       if (trial) row.textContent += ' · Shortened delays ' + trial.shortened + '/' + trial.eligible;
       panel.querySelector('ol').append(row);
       stop('Recorded · media clocks only');

@@ -410,3 +410,77 @@ test('two loop events between observations leave an unmeasured loop',t=>{
   assert.match(h.status.textContent,/Incomplete · No follower progress/);
   h.clean();
 });
+
+for (const [mode, seconds, event, label] of [
+  [0, 691, 'visibilitychange', 'Full stage'],
+  [1, 641, 'visibilitychange', 'LED only'],
+  [1, 31, 'webglcontextlost', 'LED only']
+]) {
+  test('interrupted ' + label + ' at ' + seconds + 's keeps only a partial diagnostic', t => {
+    const h = soakHarness(t);
+    h.buttons[mode].onclick();
+    for (let i = 1; i <= seconds * 20; i++) {
+      if (i % 20 === 0) {
+        h.master.total += 25;
+        h.follower.total += 15;
+      }
+      h.step();
+    }
+    // Later browser counters must not change an already sampled checkpoint.
+    h.master.total += 900;
+    h.master.dropped += 500;
+    if (event === 'visibilitychange') h.doc.dispatchEvent(new Event(event));
+    else h.canvas.dispatchEvent(new Event(event));
+    h.clean();
+    assert.deepEqual(h.rows, []);
+    const partial = h.status.textContent;
+    const at = Math.floor(seconds / 30) * 30;
+    assert.ok(partial.startsWith(label + ' · Incomplete'));
+    assert.ok(partial.includes('Partial only · ' + at + '.00 s'));
+    assert.ok(partial.includes('Master dropped 0/' + at * 25 + ' '));
+    assert.ok(partial.includes('Follower dropped 0/' + at * 15 + ' '));
+    assert.match(partial, /peak 0.00 ms/);
+    assert.match(partial, /Mean loop excess/);
+    h.buttons[1 - mode].onclick();
+    h.doc.dispatchEvent(new Event('visibilitychange'));
+    assert.doesNotMatch(h.status.textContent, /Partial only|dropped/);
+    h.clean();
+  });
+}
+
+test('failed counter reads at checkpoints never freeze the final frame count', t => {
+  const h = soakHarness(t);
+  const read = h.master.getVideoPlaybackQuality.bind(h.master);
+  let reads = 0;
+  h.master.getVideoPlaybackQuality = () => {
+    reads++;
+    if (reads > 1 && h.master.total === 10) throw Error('counter unavailable');
+    return read();
+  };
+  h.buttons[0].onclick();
+  for (let i = 0; i < 17999; i++) h.step();
+  assert.equal(reads, 30); // baseline and 29 checkpoints
+  h.master.total += 22500;
+  h.step();
+  h.clean();
+  assert.equal(reads, 31);
+  assert.equal(h.rows.length, 1);
+  assert.match(h.rows[0], /Master dropped 0\/22500/);
+  assert.doesNotMatch(h.rows[0], /Partial only/);
+});
+
+test('late timer gap cannot inflate sample time or erase a prior clock spike', t => {
+  const h = soakHarness(t);
+  h.buttons[1].onclick();
+  let time = 0;
+  Object.defineProperty(h.follower, 'currentTime', {
+    get: () => time === 1 ? 1.06 : time,
+    set: v => { time = v; }
+  });
+  for (let i = 0; i < 17999; i++) h.step();
+  h.step(3000);
+  h.clean();
+  assert.deepEqual(h.rows, []);
+  assert.match(h.status.textContent, /Incomplete · Timer gap.*Partial only · 870.00 s/);
+  assert.match(h.status.textContent, /174 over 40 ms · peak 60.00 ms/);
+});
