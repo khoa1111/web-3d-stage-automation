@@ -17,6 +17,38 @@ import {pack,unpack,bundleThreshold} from './fspBundle.mjs';
 import { downloadJSON, readFileAsText, readFileAsDataURL, toast } from './utils.js';
 import { t } from './i18n.js';
 
+// Check the entire upload plan before sending the first file. Preserve the
+// original signed URLs and never include them in an error message.
+function planUploads(assetsMeta, uploads) {
+  const expected = new Set(assetsMeta.map(a => a.key));
+  if (!Array.isArray(uploads) || expected.size !== assetsMeta.length ||
+      uploads.length !== expected.size) return null;
+  const result = new Map();
+  for (const item of uploads) {
+    const { key, url } = item || {};
+    if (!expected.delete(key) || typeof url !== 'string' || !/^https:\/\//i.test(url)) return null;
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
+    } catch { return null; }
+    result.set(key, url);
+  }
+  return result;
+}
+
+async function confirmPublish(slug) {
+  try {
+    const res = await fetch(`/api/saves/${encodeURIComponent(slug)}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ enabled: true }),
+    });
+    if (res.status !== 200) return false;
+    const data = await res.json();
+    return data?.ok === true && data.slug === slug;
+  } catch { return false; }
+}
+
 function restoreIssues() {
   let count = 0, firstScene = -1, firstGroup = null;
   return {
@@ -393,21 +425,23 @@ export class SectionsManager {
     });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) {
-      const err = new Error(data.error || `HTTP ${r.status}`);
+      const err = new Error(data?.error || `HTTP ${r.status}`);
       err.status = r.status;
       throw err;
     }
-    done = 1; step(this._txt('adv.uploading', 'Uploading project + assets…'));
-    const urlByKey = new Map((data.uploads || []).map((u) => [u.key, u.url]));
+    if (r.status !== 201 || data?.ok !== true || data.slug !== slug) {
+      throw new Error(this._txt('adv.noReservation', 'Could not confirm project creation.'));
+    }
 
-    // 2. Upload each asset directly to R2 via its presigned URL. Roll back the
-    //    save if any upload fails so we never leave a half-published project.
+    // 2. Only roll back a confirmed reservation before activation starts.
     try {
+      const urlByKey = planUploads(assetsMeta, data.uploads);
+      if (!urlByKey) throw new Error(this._txt('adv.badUploads', 'Invalid asset upload list.'));
+      done = 1; step(this._txt('adv.uploading', 'Uploading project + assets…'));
       let i = 0;
       for (const { field, file } of files) {
         const key = field.slice('asset:'.length);
         const put = urlByKey.get(key);
-        if (!put) continue;
         i += 1;
         step(this._txt('adv.uploadingN', 'Uploading asset {i}/{n}…')
           .replace('{i}', i).replace('{n}', files.length));
@@ -419,20 +453,22 @@ export class SectionsManager {
         if (!pr.ok) throw new Error(`Asset upload failed (HTTP ${pr.status})`);
         done += 1;
       }
-      // 3. All assets in place — enable the save.
-      step(this._txt('adv.finalizing', 'Finalizing…'));
-      await fetch(`/api/saves/${encodeURIComponent(slug)}`, {
-        method: 'PATCH',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ enabled: true }),
-      });
-      done = steps; step(this._txt('adv.finalizing', 'Finalizing…'));
     } catch (uploadErr) {
       // Best-effort rollback of the reserved (still-disabled) save.
       try { await fetch(`/api/saves/${encodeURIComponent(slug)}`, { method: 'DELETE' }); } catch {}
       uploadErr.upload = true;
       throw uploadErr;
     }
+
+    // 3. A missing reply can mean the server already enabled the save.
+    // Never delete it or announce success without a matching acknowledgement.
+    const finalizing = this._txt('adv.finalizing', 'Finalizing…');
+    step(finalizing);
+    if (!await confirmPublish(slug)) {
+      throw new Error(this._txt('adv.unconfirmed',
+        'Could not confirm publication. Check the link before retrying.'));
+    }
+    done = steps; step(finalizing);
   }
 
   // Turn a publish failure into a human-readable reason.
@@ -691,7 +727,7 @@ export class SectionsManager {
       progress.classList.remove('hidden');
       const setProg = (msg, frac) => {
         if (msg) progressMsg.textContent = msg;
-        if (typeof frac === 'number') barFill.style.width = `${Math.round(frac * 100)}%`;
+        if (typeof frac === 'number') barFill.style.width = `${Math.floor(frac * 100)}%`;
       };
 
       const unlock = () => {
