@@ -340,6 +340,14 @@ export class Viewer3D extends EventTarget {
   }
 
   setModel(root) {
+    // Retire picks before disposal. The +LEDs button listens for highlight changes.
+    this._clearHover();
+    this.clearHighlight();
+    this._dragStart = null;
+    this._look = null;
+    if (this.renderer.domElement.style.cursor === 'pointer') {
+      this.renderer.domElement.style.cursor = 'default';
+    }
     this.setLedOnly(false);
     if (this.modelRoot) {
       this.scene.remove(this.modelRoot);
