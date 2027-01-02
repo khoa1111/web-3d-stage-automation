@@ -4,51 +4,32 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { ColladaLoader } from 'three/addons/loaders/ColladaLoader.js';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
-import { t } from './i18n.js';
+import { convertSKP } from './skpConversion.mjs';
 import { readFileAsArrayBuffer, readFileAsText } from './utils.js';
 
-export async function loadModelFromFile(file) {
+export async function loadModelFromFile(file, signal) {
+  signal?.throwIfAborted();
   const ext = file.name.split('.').pop().toLowerCase();
   switch (ext) {
     case 'glb':
     case 'gltf':
-      return loadGLTF(file);
+      return loadGLTF(file, signal);
     case 'obj':
-      return loadOBJ(file);
+      return loadOBJ(file, signal);
     case 'dae':
-      return loadDAE(file);
+      return loadDAE(file, signal);
     case 'fbx':
-      return loadFBX(file);
+      return loadFBX(file, signal);
     case 'skp':
-      return loadSKP(file);
+      return loadSKP(file, signal);
     default:
       throw new Error(`Định dạng "${ext}" không được hỗ trợ.`);
   }
 }
 
-async function loadSKP(file) {
-  const worker = new Worker(new URL('./skpWorker.js', import.meta.url), { type: 'module' });
-  let bytes;
-  try {
-    bytes = await new Promise((resolve, reject) => {
-      worker.onmessage = ({ data }) => {
-        if (data.errorCode) {
-          const message = t(data.errorCode);
-          reject(new Error(data.detail ? `${message} (${data.detail})` : message));
-        } else {
-          resolve(data.bytes);
-        }
-      };
-      worker.onerror = (event) => reject(new Error(event.message || t('skp.failed')));
-      worker.onmessageerror = () => reject(new Error(t('skp.failed')));
-      worker.postMessage(file);
-    });
-  } catch (error) {
-    throw new Error(`"${file.name}": ${error.message}`, { cause: error });
-  } finally {
-    worker.terminate();
-  }
-
+async function loadSKP(file, signal) {
+  const bytes = await convertSKP(file, signal);
+  signal?.throwIfAborted();
   const modelFile = new File([bytes], file.name.replace(/\.skp$/i, '.glb'), {
     type: 'model/gltf-binary',
   });
@@ -56,28 +37,33 @@ async function loadSKP(file) {
   return { root: gltf.scene || gltf.scenes[0], fileName: file.name, modelFile };
 }
 
-async function loadGLTF(file) {
-  const gltf = await new GLTFLoader().parseAsync(await file.arrayBuffer(), '');
+async function loadGLTF(file, signal) {
+  const buffer = await file.arrayBuffer();
+  signal?.throwIfAborted();
+  const gltf = await new GLTFLoader().parseAsync(buffer, '');
   return { root: gltf.scene || gltf.scenes[0], fileName: file.name };
 }
 
-async function loadOBJ(file) {
+async function loadOBJ(file, signal) {
   const text = await readFileAsText(file);
+  signal?.throwIfAborted();
   const loader = new OBJLoader();
   const root = loader.parse(text);
   return { root, fileName: file.name };
 }
 
-async function loadDAE(file) {
+async function loadDAE(file, signal) {
   const text = await readFileAsText(file);
+  signal?.throwIfAborted();
   const loader = new ColladaLoader();
   const result = loader.parse(text);
   const root = result.scene;
   return { root, fileName: file.name };
 }
 
-async function loadFBX(file) {
+async function loadFBX(file, signal) {
   const buffer = await readFileAsArrayBuffer(file);
+  signal?.throwIfAborted();
   const loader = new FBXLoader();
   // FBXLoader.parse takes ArrayBuffer + path for resolving textures.
   const root = loader.parse(buffer, '');

@@ -112,7 +112,7 @@ async function handle3DFile(file, propagateError = false, signal) {
   const finish = showLoading(`${t('toast.loaded')} ${file.name}…`);
   signal.addEventListener('abort', finish, { once: true });
   try {
-    const { root, fileName, modelFile = file } = await loadModelFromFile(file);
+    const { root, fileName, modelFile = file } = await loadModelFromFile(file, signal);
     // Parsing can finish after another file was selected.
     if (signal.aborted) return;
     _currentModelFile = modelFile;
