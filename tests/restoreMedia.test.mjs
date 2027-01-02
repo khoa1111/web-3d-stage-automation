@@ -513,3 +513,95 @@ test('only a new selected-scene source can join during a user-started restore',a
   assert.ok(await store._restoreScenes(snap));
   assert.deepEqual(joined,[['wing',['three','wing']]]);
 });
+
+function interruptedBody() {
+  return new Response(new ReadableStream({
+    start(controller) { controller.enqueue(new Uint8Array([7,8])); },
+    pull(controller) { controller.error(new TypeError('connection lost')); },
+  }));
+}
+
+for (const outcome of ['recover','exhaust','replace','scene']) {
+  test('interrupted mapLED response body: '+outcome,async t=>{
+    t.mock.timers.enable({apis:['setTimeout']});
+    const {store,editor,entries,loads}=fixture(false);
+    entries[0].data='/test/wing-video';
+    const warnings=t.mock.method(console,'warn',()=>{});
+    const failed=[];
+    let calls=0;
+    t.mock.method(globalThis,'fetch',async(url,{cache})=>{
+      assert.equal(url,entries[0].data);
+      assert.equal(cache,'no-store');
+      calls++;
+      if(calls===2)return new Response(null,{status:503});
+      if(calls===3)throw new TypeError('offline');
+      if(calls===5&&outcome==='recover')return new Response('complete');
+      return interruptedBody();
+    });
+    const task=store._restoreGroupMedia(entries,undefined,key=>failed.push(key));
+    await flush();
+    if(outcome==='replace'||outcome==='scene'){
+      if(outcome==='replace')editor.setMapledImage({},{name:'override'});
+      else editor.setGroupsMap(new Map());
+      t.mock.timers.tick(10000);
+      assert.equal(await task,outcome==='replace');
+      assert.equal(calls,1);
+      assert.deepEqual(loads,outcome==='replace'?['two']:[]);
+      assert.deepEqual(failed,[]);
+      assert.equal(warnings.mock.callCount(),0);
+    }else{
+      for(const [i,delay] of [400,800,1600,3000].entries()){
+        t.mock.timers.tick(delay-1);await flush();
+        assert.equal(calls,i+1);
+        t.mock.timers.tick(1);await flush();
+        assert.equal(calls,i+2);
+      }
+      assert.equal(await task,true);
+      assert.equal(calls,5);
+      assert.deepEqual(failed,outcome==='recover'?[]:['']);
+      assert.deepEqual(loads,outcome==='recover'?['one','two']:['two']);
+      assert.equal(warnings.mock.callCount(),failed.length);
+      if(outcome==='recover')assert.equal(await editor.getGroupsMap().get('')._sourceFile.text(),'complete');
+    }
+    assert.equal(editor._pendingImports.size,0);
+  });
+}
+
+test('model body retry passes only complete bytes to the loader',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {store}=fixture(false);
+  const models=[];
+  store._hooks.loadModelFromFile=file=>models.push(file);
+  let calls=0;
+  t.mock.method(globalThis,'fetch',async()=>++calls===1?interruptedBody():new Response('mesh'));
+  const task=store._loadEmbeddedModel({name:'mesh.glb',data:'/test/glb'}).catch(err=>err);
+  await flush();
+  assert.equal(models.length,0);
+  t.mock.timers.tick(400);
+  assert.equal(await task,undefined);
+  assert.equal(calls,2);
+  assert.equal(models.length,1);
+  assert.equal(await models[0].text(),'mesh');
+});
+
+test('a cancelled body that resolves late is discarded without another request',async t=>{
+  const {store}=fixture(false);
+  const controller=new AbortController();
+  let reads=0;
+  const fetch=t.mock.method(globalThis,'fetch',async()=>({
+    ok:true,async blob(){reads++;controller.abort();return new Blob(['old'])}
+  }));
+  assert.equal(await store._fetchAssetWithRetry('/test/old',5,controller.signal),null);
+  assert.equal(reads,1);assert.equal(fetch.mock.callCount(),1);
+});
+
+test('a complete remote body is read once and returned without copying',async t=>{
+  const {store}=fixture(false);
+  const data=new Blob(['abc']);
+  let reads=0;
+  t.mock.method(globalThis,'fetch',async()=>({ok:true,async blob(){reads++;return data}}));
+  const result=await store._fetchAssetWithRetry('/test/ok');
+  assert.equal(await result.blob(),data);
+  assert.equal(await result.blob(),data);
+  assert.equal(reads,1);
+});

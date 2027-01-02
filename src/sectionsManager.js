@@ -849,7 +849,7 @@ export class SectionsManager {
   // retries. Right after a publish, the very next page load can momentarily get
   // a 404 for a just-uploaded asset (read-after-write lag on the object store),
   // which previously left the viewport empty. Backing off and retrying makes the
-  // reload reliable. Returns the ok Response, or null if it never became ready.
+  // reload reliable. Returns a blob reader, or null after the last failure.
   async _fetchAssetWithRetry(url, attempts = 5, signal) {
     if (signal?.aborted) return null;
     if (url instanceof Blob) return {blob:async()=>url};
@@ -861,7 +861,14 @@ export class SectionsManager {
       try {
         const r = await fetch(url, embedded ? { signal } : { cache: 'no-store', signal });
         if (signal?.aborted) return null;
-        if (r.ok) return r;
+        if (r.ok) {
+          if (embedded) return r;
+          // Headers can arrive before a connection drops. Read the body
+          // within the same retry budget and reuse the completed Blob.
+          const blob = await r.blob();
+          if (signal?.aborted) return null;
+          return { blob: async () => blob };
+        }
         // 404 / 5xx right after publish → not readable yet; back off and retry.
         if (r.status !== 404 && r.status < 500) return null;
       } catch {
