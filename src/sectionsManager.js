@@ -766,14 +766,32 @@ export class SectionsManager {
     return false;
   }
 
+  // Claim the open before any file reads, network requests or model parsing.
+  beginOpen() {
+    const previous = this._openAbort;
+    const next = this._openAbort = new AbortController();
+    previous?.abort();
+    return next.signal;
+  }
+
   // Load a server-stored project by slug (called on boot for /<slug> URLs).
   async loadFromServer(slug) {
-    const r = await fetch(`/api/saves/${encodeURIComponent(slug)}`);
-    if (!r.ok) {
-      toast(this._txt('adv.notFound', 'Project not found.'), 'error', 6000);
+    const signal = this.beginOpen();
+    let manifest;
+    try {
+      const r = await fetch(`/api/saves/${encodeURIComponent(slug)}`, {signal});
+      if (signal.aborted) return false;
+      if (!r.ok) {
+        toast(this._txt('adv.notFound', 'Project not found.'), 'error', 6000);
+        return false;
+      }
+      manifest = await r.json();
+    } catch (e) {
+      if (!signal.aborted) toast(t('toast.openFailed', {err:e.message}), 'error');
       return false;
     }
-    const { project, name } = await r.json();
+    if (signal.aborted) return false;
+    const { project, name } = manifest;
     // The restore path fetches asset.data; point it at the served URLs.
     if (project.assets?.model?.url) project.assets.model.data = project.assets.model.url;
     if (project.assets?.media) {
@@ -782,7 +800,7 @@ export class SectionsManager {
         if (a?.url) a.data = a.url;
       }
     }
-    return this._applyWithModel(project, name || slug);
+    return this._applyWithModel(project, name || slug, signal);
   }
 
   _suggestSlug() {
@@ -814,18 +832,26 @@ export class SectionsManager {
 
   async _handleFile(file) {
     if (!file) return;
+    const signal = this.beginOpen();
     try {
-      const snap = await unpack(file) ?? JSON.parse(await readFileAsText(file));
+      let snap = await unpack(file);
+      if (signal.aborted) return;
+      if (!snap) {
+        const text = await readFileAsText(file);
+        if (signal.aborted) return;
+        snap = JSON.parse(text);
+      }
       if (!snap?.leds) { toast(t('toast.invalidProject'), 'error'); return; }
-      await this._applyWithModel(snap, file.name);
+      await this._applyWithModel(snap, file.name, signal);
     } catch (e) {
-      toast(t('toast.openFailed', { err: e.message }), 'error');
+      if (!signal.aborted) toast(t('toast.openFailed', { err: e.message }), 'error');
     }
   }
 
   // Walk through the steps: ensure model is loaded → apply LED snapshot →
   // restore mapled assets → apply view state.
-  async _applyWithModel(snap, fileName) {
+  async _applyWithModel(snap, fileName, signal = this.beginOpen()) {
+    if (signal.aborted) return false;
     this.undo.pushSnapshot('before-load');
 
     // Step 1: model. Three sources, in priority order:
@@ -836,26 +862,29 @@ export class SectionsManager {
 
     if (snap.assets?.model) {
       try {
-        await this._loadEmbeddedModel(snap.assets.model);
+        await this._loadEmbeddedModel(snap.assets.model, signal);
       } catch (e) {
+        if (signal.aborted) return false;
         console.error('[restore] model load failed:', e);
         toast(t('toast.openFailed', { err: e.message || 'model asset unavailable' }), 'error', 8000);
         return false;
       }
     } else if (!modelOk && snap.leds.length) {
-      const picked = await this._promptForModelFile();
-      if (picked) await this._hooks.loadModelFromFile?.(picked);
+      const picked = await this._promptForModelFile(signal);
+      if (signal.aborted || picked === undefined) return false;
+      if (picked) await this._hooks.loadModelFromFile?.(picked, signal);
       // Even if the user skips, apply LED data — they become orphans.
     }
 
     // Step 2: LED layout + view state.
+    if (signal.aborted) return false;
     this._apply(snap);
 
     // Step 3: rebuild scenes, then per scene restore media (images / videos)
     // and re-attach live streams (stream URL / WHEP) — the latter is what makes
     // a shared link show the feed live on the LEDs.
     const issues = restoreIssues();
-    if (!(await this._restoreScenes(snap, issues.record))) return false;
+    if (!(await this._restoreScenes(snap, issues.record, signal)) || signal.aborted) return false;
 
     this.undo.clear();
     if (!issues.warn()) toast(t('toast.openedProject', { name: snap.name || fileName }), 'success', 5000);
@@ -866,12 +895,14 @@ export class SectionsManager {
     return this.ledManager.resolveSavedMeshes(leds).size === leds.length;
   }
 
-  async _loadEmbeddedModel(modelAsset) {
-    const res = await this._fetchAssetWithRetry(modelAsset.data);
+  async _loadEmbeddedModel(modelAsset, signal) {
+    const res = await this._fetchAssetWithRetry(modelAsset.data, undefined, signal);
+    if (signal?.aborted) return;
     if (!res) throw new Error(`could not fetch model asset (${modelAsset.name || 'model'})`);
     const blob = await res.blob();
+    if (signal?.aborted) return;
     const file = new File([blob], modelAsset.name, { type: modelAsset.type || '' });
-    await this._hooks.loadModelFromFile?.(file);
+    await this._hooks.loadModelFromFile?.(file, signal);
   }
 
   // Fetch a served asset (data URL or /api/saves/<slug>/asset/<key>) with a few
@@ -933,8 +964,8 @@ export class SectionsManager {
   }
 
   // Show a small modal asking the user to select the original 3D model.
-  // Resolves with the chosen File or null.
-  _promptForModelFile() {
+  // A deliberate Skip returns null. Escape or a superseding open cancels.
+  _promptForModelFile(signal) {
     return new Promise((resolve) => {
       const dlg = this._dlgProjects;
       if (!dlg) { resolve(null); return; }
@@ -961,8 +992,17 @@ export class SectionsManager {
         picked = fileInput.files?.[0] || null;
         ok.disabled = !picked;
       });
-      ok.addEventListener('click', () => { dlg.close(); resolve(picked); });
-      skip.addEventListener('click', () => { dlg.close(); resolve(null); });
+      const cancel = () => finish(undefined);
+      const finish = file => {
+        signal?.removeEventListener('abort', cancel);
+        dlg.removeEventListener('cancel', cancel);
+        dlg.close();
+        resolve(file);
+      };
+      signal?.addEventListener('abort', cancel, {once:true});
+      dlg.addEventListener('cancel', cancel);
+      ok.addEventListener('click', () => finish(picked));
+      skip.addEventListener('click', () => finish(null));
       dlg.showModal();
     });
   }
@@ -982,7 +1022,8 @@ export class SectionsManager {
 
   // Rebuild every scene, then per scene restore its media + live streams. Works
   // for single-scene and legacy projects too (they collapse to one scene).
-  async _restoreScenes(snap, report) {
+  async _restoreScenes(snap, report, signal) {
+    if (signal?.aborted) return false;
     const playbackUnchanged = this._hooks.capturePlaybackIntent?.();
     const sm = this._hooks.getScenes?.();
     const entries = this._mediaEntries(snap.assets?.media);
@@ -997,7 +1038,9 @@ export class SectionsManager {
     let current;
     const restoreCurrent = async (media, groups, sceneIndex = 0) => {
       const failed = group => report?.(sceneIndex, group);
-      current = this.editor.captureMapledContext();
+      if (signal?.aborted) return false;
+      const ownsScene = this.editor.captureMapledContext();
+      current = () => !signal?.aborted && ownsScene();
       // A user can press Play while later groups are still loading. Join each
       // new video immediately, before waiting for the next file or stream.
       const remember = video => {
@@ -1010,6 +1053,8 @@ export class SectionsManager {
       // Reserve streams before the first file fetch. A manual replacement
       // while a different group loads must take priority over this snapshot.
       const pending = new Map();
+      const cancel = () => { if (ownsScene()) this.editor.cancelMapledImports(); };
+      signal?.addEventListener('abort', cancel, {once:true});
       try {
         for (const [name, group] of Object.entries(groups || {})) {
           if (group.streamUrl) pending.set(name, this.editor.beginMapledImport(name));
@@ -1019,6 +1064,7 @@ export class SectionsManager {
         await this._restoreGroupStreams(groups, current, pending, failed, remember);
         return current();
       } finally {
+        signal?.removeEventListener('abort', cancel);
         for (const request of pending.values()) request.finish();
       }
     };
@@ -1174,20 +1220,23 @@ export class SectionsManager {
       dlg.showModal();
       dlg.querySelector('#restore-yes').addEventListener('click', async () => {
         dlg.close();
+        const signal = this.beginOpen();
         // The 3D model isn't part of the (light) autosave, so ask the user to
         // re-select the original model file. Loading it first lets the restored
         // LEDs re-link to the freshly imported meshes by name. Skip the prompt
         // if a matching model is already loaded.
         if (!this._currentModelCovers(snap.leds)) {
-          const picked = await this._promptForModelFile();
+          const picked = await this._promptForModelFile(signal);
+          if (signal.aborted || picked === undefined) return;
           if (picked) {
-            try { await this._hooks.loadModelFromFile(picked); }
-            catch (e) { toast(t('toast.openFailed', { err: e.message }), 'error'); return; }
+            try { await this._hooks.loadModelFromFile(picked, signal); }
+            catch (e) { if (!signal.aborted) toast(t('toast.openFailed', { err: e.message }), 'error'); return; }
           }
         }
+        if (signal.aborted) return;
         this._apply(snap);
         const issues = restoreIssues();
-        if (!(await this._restoreScenes(snap, issues.record))) return;
+        if (!(await this._restoreScenes(snap, issues.record, signal)) || signal.aborted) return;
         const partial = issues.warn();
         const missing = this.ledManager.list().filter(led => !led._mesh).length;
         if (missing) toast(`Could not reconnect ${missing} LED(s). Reopen with the original model.`, 'warn', 7000);

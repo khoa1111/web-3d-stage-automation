@@ -34,7 +34,7 @@ ledManager.on('structure', () => {
 const undo = new UndoStack(ledManager, editor, { max: 5 });
 const sections = new SectionsManager(ledManager, viewer, editor, undo, {
   getModelFile: () => _currentModelFile,
-  loadModelFromFile: (file) => handle3DFile(file, true),
+  loadModelFromFile: (file, signal) => handle3DFile(file, true, signal),
   loadMapledFromFile: (file) => loadMapledFile(file,true),
   loadMapledFromUrl: (groupName, url, kind) => loadMapledFromUrl(groupName, url, kind, true),
   capturePlaybackIntent: () => videoSync.capturePlaybackIntent(),
@@ -105,21 +105,28 @@ $('#mode-3d').addEventListener('click', () => setMode('3d'));
 $('#mode-2d').addEventListener('click', () => setMode('2d'));
 
 // ============ 3D file handling ============
-async function handle3DFile(file, propagateError = false) {
+async function handle3DFile(file, propagateError = false, signal) {
   if (!file) return;
-  showLoading(`${t('toast.loaded')} ${file.name}…`);
+  signal ??= sections.beginOpen();
+  if (signal.aborted) return;
+  const finish = showLoading(`${t('toast.loaded')} ${file.name}…`);
+  signal.addEventListener('abort', finish, { once: true });
   try {
     const { root, fileName, modelFile = file } = await loadModelFromFile(file);
+    // Parsing can finish after another file was selected.
+    if (signal.aborted) return;
     _currentModelFile = modelFile;
     afterModelLoaded(root, fileName);
     toast(`${t('toast.loaded')} ${fileName}`, 'success');
   } catch (err) {
+    if (signal.aborted) return;
     console.error(err);
     toast(err.message || 'Failed to load 3D file', 'error', 6000);
     setStatus(`Error: ${err.message}`);
     if (propagateError) throw err;
   } finally {
-    hideLoading();
+    signal.removeEventListener('abort', finish);
+    finish();
   }
 }
 
@@ -920,12 +927,16 @@ window.addEventListener('keydown', (e) => {
 });
 
 // ============ Loading overlay ============
+let loadingOwner;
 function showLoading(msg) {
+  const owner = loadingOwner = {};
   $('#loading-text').textContent = msg || 'Loading…';
   $('#loading-overlay').classList.remove('hidden');
-}
-function hideLoading() {
-  $('#loading-overlay').classList.add('hidden');
+  return () => {
+    if (loadingOwner !== owner) return;
+    loadingOwner = null;
+    $('#loading-overlay').classList.add('hidden');
+  };
 }
 
 // ============ Initial render ============
@@ -971,12 +982,12 @@ if (_slug && /^[a-z0-9][a-z0-9-]{0,62}$/.test(_slug)) {
   // "change access only" mode (no re-upload, no reload).
   sections.setSharedContext({ slug: _slug, edit: _editMode });
   if (!_editMode) enterViewerMode();
-  showLoading(t('toast.loaded'));
-  sections.loadFromServer(_slug).finally(() => hideLoading());
+  const finish = showLoading(t('toast.loaded'));
+  sections.loadFromServer(_slug).finally(finish);
 } else {
   if(sample09){
     document.title='[DEV SAMPLE] Two LEDs';
-    showLoading('Demo · 2 LED');
+    const finish = showLoading('Demo · 2 LED');
     import('./sample09.js?r=10').then(m=>m.openSample(sections,location.search!=='?sample=two-led'))
       .then(async()=>{
         if(location.search==='?sample=benchmark'){
@@ -988,7 +999,7 @@ if (_slug && /^[a-z0-9][a-z0-9-]{0,62}$/.test(_slug)) {
           mountSoak(videoSync,viewer);
         }else toast('Demo · Auto-save off','success');
       })
-      .catch(e=>toast(e.message,'error')).finally(hideLoading);
+      .catch(e=>toast(e.message,'error')).finally(finish);
   }else sections.maybeOfferRestore();
 }
 

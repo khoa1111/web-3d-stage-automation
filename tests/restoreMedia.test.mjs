@@ -703,3 +703,85 @@ test('a browser without stream transforms keeps cancellation during a slow body'
   assert.equal(child.aborted,true);
   assert.equal(await task,null);
 });
+
+function delayed() {
+  let release;
+  const promise=new Promise(resolve=>{release=resolve});
+  return {promise,release};
+}
+
+for(const phase of ['manifest','json','fetch','body','picker','decode','stale error','stale media']){
+  test('new project takes precedence over a late '+phase,async t=>{
+    const {store,notes,editor}=openFixture(t);
+    t.mock.method(console,'error',()=>{});
+    const old={name:'old',leds:[],assets:{media:{}}},next={name:'next',leds:[]};
+    const gate=delayed(),applied=[],models=[];
+    let cleared=0,observed;
+    store.undo.clear=()=>cleared++;
+    store._apply=s=>applied.push(s.name);
+    if(phase==='picker'){
+      old.leds.push({});
+      store._currentModelCovers=leds=>!leds.length;
+      store._promptForModelFile=async()=>{await gate.promise;return new File(['old'],'old.glb')};
+    }else if(phase==='stale media'){
+      old.assets.media.a={group:'wing',name:'old.mp4',data:'/test/video'};
+    }else if(!['manifest','json'].includes(phase)){
+      old.assets.model={data:'/test/model',name:'old.glb'};
+    }
+    t.mock.method(globalThis,'fetch',async(url,opts)=>{
+      if(phase==='manifest'||phase==='fetch'||phase==='stale media'){
+        observed=opts?.signal;
+        await gate.promise;
+      }
+      if(url.startsWith('/api/saves/'))return {ok:true,json:async()=>{
+        if(phase==='json')await gate.promise;
+        return {project:old};
+      }};
+      return {ok:true,blob:async()=>{
+        if(phase==='body')await gate.promise;
+        return new Blob(['slow']);
+      }};
+    });
+    store._hooks.loadModelFromFile=async(file,signal)=>{
+      if(phase==='decode'||phase==='stale error'){
+        observed=signal;
+        await gate.promise;
+        if(phase==='stale error')throw Error('obsolete');
+      }
+      if(!signal?.aborted)models.push(file.name);
+    };
+    const first=['manifest','json'].includes(phase)?store.loadFromServer('demo'):store._applyWithModel(old,'old.fsp');
+    await flush();
+    assert.equal(await store._applyWithModel(next,'next.fsp'),true);
+    gate.release();
+    assert.equal(await first,false);
+    if(['manifest','fetch','decode','stale media'].includes(phase))assert.ok(observed?.aborted);
+    assert.deepEqual(applied,phase==='stale media'?['old','next']:['next']);
+    assert.deepEqual(models,[]);
+    assert.equal(cleared,1);
+    assert.equal(editor._pendingImports.size,0);
+    assert.deepEqual(notes.map(n=>n[0]),['toast success']);
+  });
+}
+
+for (const action of ['skip','cancel','supersede']) {
+  test('model picker during project open: '+action, async t=>{
+    const {store,notes}=openFixture(t);
+    const button=new EventTarget();
+    let applied=0,closed=0;
+    store._apply=()=>applied++;
+    store._currentModelCovers=()=>false;
+    store._dlgProjects=Object.assign(new EventTarget(),{
+      querySelector:id=>id==='#dlg-pick-skip'?button:new EventTarget(),
+      showModal(){},close(){closed++}
+    });
+    const first=store._applyWithModel({leds:[{}]},'test.fsp');
+    if(action==='skip')button.dispatchEvent(new Event('click'));
+    if(action==='cancel')store._dlgProjects.dispatchEvent(new Event('cancel'));
+    if(action==='supersede')store.beginOpen();
+    assert.equal(await first,action==='skip');
+    assert.equal(closed,1);
+    assert.equal(applied,action==='skip'?1:0);
+    assert.equal(notes.length,applied);
+  });
+}
