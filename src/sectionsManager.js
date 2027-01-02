@@ -539,6 +539,12 @@ export class SectionsManager {
     const dlg = this._dlgShare;
     if (!dlg) { this.openAdvancedSaveDialog(); return; }
 
+    if (dlg.open) return;
+    // Escape can dismiss the modal during an upload. Reuse its progress
+    // instead of allowing another submission of the same project.
+    if (this._sharing) { dlg.showModal(); return; }
+    const opening = this._shareOpening = {};
+
     const shared = this.isShared();
     const lockedSlug = this._sharedSlug;
 
@@ -550,6 +556,7 @@ export class SectionsManager {
       authed = r.ok && (await r.json()).authenticated;
     } catch {}
 
+    if (this._shareOpening !== opening) return;
     const thumb = (() => { try { return this.viewer.captureThumbnail?.(); } catch { return null; } })();
     const suggestName = shared ? '' : this._suggestName();
     const suggestSlug = shared ? lockedSlug : this._shareSlugify(suggestName);
@@ -608,9 +615,9 @@ export class SectionsManager {
           </fieldset>
           <div class="share-link-preview">
             <span class="share-field-label">${this._txt('share.link', 'Sharable link')}</span>
-            <code id="share-link-text"></code>
+            <code id="share-link-text" style="user-select:text"></code>
           </div>
-          <div class="share-error hidden" id="share-error"></div>
+          <div class="share-error hidden" id="share-error" role="alert"></div>
           <div class="share-progress hidden" id="share-progress">
             <div class="share-progress-row">
               <span class="inline-spinner"></span>
@@ -669,6 +676,11 @@ export class SectionsManager {
 
     // Debounced uniqueness check for name + slug.
     let checkTimer = 0;
+    let revision = 0;
+    let publishedSlug = shared ? lockedSlug : null;
+    const current = () => dlg.open && dlg.querySelector('#share-copy') === copyBtn;
+    const copyLabel = this._txt('share.copyLink', 'Copy link');
+    if (shared) copyBtn.textContent = copyLabel;
     let lastValid = { name: true, slug: true };
     const validate = () => {
       refreshLink();
@@ -681,9 +693,12 @@ export class SectionsManager {
       lastValid = { name: nameOk, slug: slugOk };
       copyBtn.disabled = !(nameOk && slugOk);
       clearTimeout(checkTimer);
+      const request = ++revision;
+      const name = nameEl.value.trim();
       checkTimer = setTimeout(async () => {
-        const res = await this._checkAvailability(slug, nameEl.value.trim(), '');
-        if (!res) return;
+        if (revision !== request || !current()) return;
+        const res = await this._checkAvailability(slug, name, '');
+        if (!res || revision !== request || !current()) return;
         if (res.nameTaken) {
           nameHint.textContent = this._txt('share.nameTaken', 'That name is already taken.');
           nameHint.className = 'share-hint is-bad';
@@ -704,26 +719,57 @@ export class SectionsManager {
 
     cancelBtn.addEventListener('click', () => dlg.close());
 
-    copyBtn.addEventListener('click', async () => {
-      // Shared-link mode: nothing to upload — just copy the link for the chosen
-      // visibility. No reload (we're already on the link).
-      if (shared) {
-        const link = this._shareLink(lockedSlug, editable());
-        await this._copyToClipboard(link);
-        doneEl.classList.remove('hidden');
-        toast(this._txt('share.copied', 'Sharable link copied to clipboard.'), 'success', 4000);
-        setTimeout(() => dlg.close(), 1200);
+    // Once published, a retry must only copy the selected link.
+    const copyLink = async () => {
+      const link = this._shareLink(publishedSlug, editable());
+      linkText.textContent = link;
+      progress.classList.add('hidden');
+      const copied = await this._copyToClipboard(link, dlg);
+      if (!current()) return;
+      if (!copied) {
+        copyBtn.disabled = cancelBtn.disabled = false;
+        copyBtn.textContent = copyLabel;
+        cancelBtn.textContent = this._txt('share.close', 'Close');
+        dlg.querySelectorAll('input[name="share-access"]').forEach(el => { el.disabled = false; });
+        showError(this._txt('share.manual', 'Link ready. Copy it manually or try again.'));
+        try {
+          const range = document.createRange();
+          range.selectNodeContents(linkText);
+          const selection = window.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+        } catch {} // The visible link can still be selected by hand.
         return;
       }
+      doneEl.classList.remove('hidden');
+      toast(this._txt('share.copied', 'Link copied to clipboard.'), 'success', 4000);
+      setTimeout(() => {
+        if (!current()) return;
+        if (shared) dlg.close();
+        else location.href = this._shareLink(publishedSlug, true);
+      }, 1200);
+    };
 
-      if (!(lastValid.name && lastValid.slug)) return;
+    copyBtn.addEventListener('click', async () => {
+      if (!current() || this._sharing || copyBtn.disabled) return;
+      if (!publishedSlug && !(lastValid.name && lastValid.slug)) return;
+      ++revision;
+      clearTimeout(checkTimer);
+      clearError();
+      copyBtn.disabled = cancelBtn.disabled = true;
+      dlg.querySelectorAll('input').forEach(el => { el.disabled = true; });
+      this._sharing = true;
+      try {
+        if (!publishedSlug) await publish();
+        if (publishedSlug && current()) await copyLink();
+      } finally {
+        this._sharing = false;
+      }
+    });
+
+    const publish = async () => {
       const name = (nameEl.value || '').trim();
       const slug = currentSlug();
-
-      clearError();
-      copyBtn.disabled = true; cancelBtn.disabled = true;
-      // Lock down inputs while uploading.
-      dlg.querySelectorAll('input').forEach((el) => { el.disabled = true; });
       progress.classList.remove('hidden');
       const setProg = (msg, frac) => {
         if (msg) progressMsg.textContent = msg;
@@ -754,50 +800,40 @@ export class SectionsManager {
           authed = true;
         }
 
+        if (!current()) { unlock(); return; }
         await this._publish(name, slug, setProg, { thumb });
+        publishedSlug = slug;
         setProg(this._txt('adv.finalizing', 'Finalizing…'), 1);
-
-        // Copy the link the user selected, then show the completion UI.
-        const link = this._shareLink(slug, editable());
-        await this._copyToClipboard(link);
-        progress.classList.add('hidden');
-        doneEl.classList.remove('hidden');
-        toast(this._txt('share.copied', 'Upload complete — sharable link copied to clipboard.'), 'success', 5000);
-
-        // Always reload into the EDITABLE shared link regardless of the chosen
-        // option, per the share flow.
-        setTimeout(() => { location.href = this._shareLink(slug, true); }, 1200);
       } catch (e) {
         unlock();
         showError(this._publishError(e));
       }
-    });
+    };
 
     dlg.showModal();
   }
 
-  async _copyToClipboard(text) {
-    // Prefer the legacy execCommand('copy') path. Unlike navigator.clipboard,
-    // it does NOT trigger the browser's "allow clipboard access" permission
-    // prompt, and it still works here even though the copy happens after the
-    // upload's await chain (i.e. outside the original click gesture).
+  async _copyToClipboard(text, dialog) {
+    // A modal makes nodes outside it inert. Keep the temporary selection
+    // inside the dialog and clean it up even if the browser refuses copy.
+    const prev = document.activeElement;
+    let ta;
     try {
-      const ta = document.createElement('textarea');
+      ta = document.createElement('textarea');
       ta.value = text;
-      ta.setAttribute('readonly', '');
-      ta.style.position = 'fixed';
-      ta.style.top = '0';
-      ta.style.left = '0';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.focus();
+      ta.readOnly = true;
+      ta.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none';
+      (dialog || document.body).appendChild(ta);
+      ta.focus({ preventScroll: true });
       ta.select();
       try { ta.setSelectionRange(0, text.length); } catch {}
-      const ok = document.execCommand('copy');
-      ta.remove();
-      if (ok) return true;
-    } catch {}
-    // Last resort: the async Clipboard API (may prompt in some browsers).
+      if (document.execCommand('copy')) return true;
+    } catch {
+      // Try the asynchronous API when legacy copy is unavailable.
+    } finally {
+      ta?.remove();
+      try { prev?.focus({ preventScroll: true }); } catch {}
+    }
     try { await navigator.clipboard.writeText(text); return true; } catch {}
     return false;
   }
