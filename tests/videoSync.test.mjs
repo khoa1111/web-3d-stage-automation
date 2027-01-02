@@ -997,3 +997,74 @@ test('tab return resumes a metadata-only paused clip and holds an expired one',(
     s.pause();
   }
 });
+
+test('resumes both clips at 1.75 after browser suspend on visibility restore', () => {
+  const { s, a, b } = setup();
+  const group = [b];
+  s.editor.groupsWithState = () => group.map((image, i) => [i, { image }]);
+  s.refresh();
+  s.play();
+  b.currentTime = 1.75;
+  s.visibilityChanged(true);
+  group.push(a);
+  s.refresh();
+  s.joinRestored(a, new Set(group));
+  for (const clip of [a, b]) clip.pause();
+  s.visibilityChanged(false);
+  s._tick();
+  assert.equal(a.currentTime, 1.75);
+  assert.equal(b.currentTime, 1.75);
+  assert.ok(!a.paused && !b.paused);
+  s.pause();
+});
+
+for (const mode of ['longer','shorter','second','pause','scrub','removed','denied','failed seek','waiting','live','manual']) {
+  test('restore after hidden clock suspension: '+mode,async()=>{
+    const {s,a,b,live}=setup();
+    const group=[a];
+    s.editor.groupsWithState=()=>group.map((image,i)=>[i,{image}]);
+    s.refresh(); s.play(); a.currentTime=1.75;
+    s.visibilityChanged(true); a.pause();
+    if(mode==='pause')s.pause();
+    if(mode==='scrub')s.seek(2.5);
+    if(mode==='removed'){ group.pop(); s.refresh(); group.push(a); }
+    const next=mode==='live'?live:b;
+    if(next===b&&mode!=='shorter')b.duration=9;
+    if(mode==='denied')b.play=()=>Promise.reject({name:'NotAllowedError'});
+    if(mode==='failed seek')Object.defineProperty(b,'currentTime',{get(){return 0},set(){throw Error('seek')}});
+    if(mode==='waiting')b.readyState=1;
+    function add(v){
+      group.push(v);s.refresh();
+      s.joinRestored(v,new Set(mode==='manual'?[v]:group));
+      assert.ok(group.every(c=>c.paused));
+    }
+    add(next);
+    if(mode==='second')add(new Clip(12));
+    s.visibilityChanged(false); await Promise.resolve(); s._tick();
+    if(mode==='waiting'){
+      assert.ok(!b.paused&&a.paused);
+      b.readyState=4; b.dispatchEvent(new Event('playing'));
+    }
+    if(['pause','removed','denied','failed seek','manual'].includes(mode)){
+      assert.ok(group.every(c=>c.paused));
+    }else {
+      for(const v of group){
+        if(v._isLive){assert.ok(v.paused);continue;}
+        assert.ok(!v.paused);
+        assert.equal(v.currentTime,mode==='scrub'?2.5:1.75);
+      }
+    }
+    s.pause();
+  });
+}
+test('tab return corrects drift after a clock change without suspension',()=>{
+  const {s,a,b}=setup();
+  const group=[b];
+  s.editor.groupsWithState=()=>group.map((image,i)=>[i,{image}]);
+  s.refresh(); s.play(); b.currentTime=1.75; b.muted=false;
+  s.visibilityChanged(true);
+  group.push(a); s.refresh(); s.joinRestored(a,new Set(group));
+  assert.ok(!a.paused&&!b.paused);
+  b.currentTime=1.83; s.visibilityChanged(false); s._tick();
+  assert.equal(b.currentTime,1.75); s.pause();
+});

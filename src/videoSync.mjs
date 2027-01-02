@@ -67,6 +67,7 @@ export class VideoSync {
     this._loopTiming = null;
     this._waitingClock = null;
     this._tabReturn = null;
+    this._hiddenClock = null;
     if (typeof editor?.addEventListener === 'function') {
       editor.addEventListener('group-audio-toggled', ({ detail }) => {
         this._retryAudio(editor.getVideoFor(detail.group));
@@ -119,6 +120,7 @@ export class VideoSync {
     this._cleanupListeners();
     this._tabReturn = null;
     this.videos = vs;
+    if (!seen.has(this._hiddenClock)) this._hiddenClock = null;
     if (!seen.has(this._reviewClock)) this._reviewClock = null;
     if (!seen.has(this._previousClock)) this._previousClock = null;
     if (this._waitingClock && this._waitingClock !== this._master()) this._waitingClock = null;
@@ -298,6 +300,7 @@ export class VideoSync {
   }
 
   _abortFollowers() {
+    this._hiddenClock = null;
     this._tabReturn = null;
     this._loopTiming = null;
     this._waitingClock = null;
@@ -448,6 +451,7 @@ export class VideoSync {
   }
 
   pause() {
+    this._hiddenClock = null;
     this._tabReturn = null;
     this._intentSeq++;
     this._loopTiming = null;
@@ -463,19 +467,38 @@ export class VideoSync {
     this._renderControls();
   }
 
+  _suspendedRestore(prior) {
+    if (!prior || prior !== this._hiddenClock || !prior.paused || prior.ended || prior.error) return false;
+    if (this._blocked.has(prior) || this._failedSeeks.has(prior)) return false;
+    const t = prior.currentTime, d = prior.duration;
+    return Number.isFinite(t) && t >= 0 && Number.isFinite(d) && t < d;
+  }
+
   // During restore, refresh() can promote a longer, still-paused clip.
   // Take the time from the old clock before the next tick sees the new one.
   joinRestored(video, restored) {
     if (!this.videos.includes(video) || !this.videos.every(v => restored.has(v))) return;
     if (!video.paused || video.ended || video.error || this._blocked.has(video) ||
-        this._failedSeeks.has(video) || !this.isPlaying()) return;
+        this._failedSeeks.has(video)) return;
+    const prior = this._master(video);
+    if (this._suspendedRestore(prior)) {
+      // refresh() sees paused elements and loses the running state. Keep
+      // the same scene's position without starting media in a hidden tab.
+      if (video === this._master()) {
+        if (!this._seekFollower(video, prior.currentTime)) return this._abortFollowers();
+        this._hiddenClock = video;
+        if (video.seeking || video.readyState < 3) this._waitingClock = video;
+      }
+      this._running = true;
+      return;
+    }
+    if (!this.isPlaying()) return;
     if (video._isLive) {
       this._start(video);
       return;
     }
     if (this._lostDuration(video)) return;
 
-    const prior = this._master(video);
     if (prior && (!this._running || prior.paused || prior.ended || prior.error)) return;
     // When only live streams were playing, the first finite clip begins at zero.
     if (!prior && !this._live().some(v => !v.paused && !v.ended && !v.error)) return;
@@ -491,6 +514,7 @@ export class VideoSync {
     }
     this._running = true;
     this._start(video);
+    if (prior && prior === this._hiddenClock && video === this._master()) this._hiddenClock = video;
     // The new clock can still be seeking when play() returns. Hold the
     // other clips now, without relying on a later waiting event.
     if (video.seeking || video.readyState < 3) this._waitForClock(video, true);
