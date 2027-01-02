@@ -921,3 +921,79 @@ test('a stale waiting event at high readiness during ordinary scrubbing leaves f
   assert.ok(!a.paused&&!b.paused);
   s.pause();
 });
+
+for (const muted of [false,true]) test('tab return corrects drift above one frame once, muted='+muted,()=>{
+  for (const ms of [-119,-80,-41,-40,0,40,41,80,119]) {
+    const {s,a,b,live}=setup();
+    b.muted=muted;
+    s.play(); s.visibilityChanged(true);
+    a.currentTime=1; b.currentTime=1+ms/1000;
+    live.pause(); s.visibilityChanged(false); s._tick();
+    assert.equal(b.currentTime,Math.abs(ms)>40?1:1+ms/1000);
+    assert.equal(a.currentTime,1);
+    assert.ok(live.paused && live.currentTime===0);
+    b.currentTime=1.08; s._tick();
+    assert.equal(b.currentTime,1.08);
+    s.pause();
+  }
+});
+for (const reason of ['master buffer','master seek','follower buffer','follower seek']) {
+  test('tab return keeps the correction pending during '+reason,()=>{
+    const {s,a,b}=setup();
+    s.play(); s.visibilityChanged(true); a.pause();
+    a.currentTime=1; b.currentTime=.93; b.muted=false;
+    const clip=reason.startsWith('master')?a:b;
+    if (reason.endsWith('seek')) clip.seeking=true;
+    else clip.readyState=1;
+    s.visibilityChanged(false); s._tick();
+    assert.equal(b.currentTime,.93);
+    clip.seeking=false; clip.readyState=4;
+    a.currentTime=1.1; b.currentTime=1.03; s._tick();
+    assert.equal(b.currentTime,1.1);
+    s.pause();
+  });
+}
+test('return handles each LED group when ready, including one still seeking',()=>{
+  const {s,a,b}=setup();
+  const c=new Clip(5);
+  s.editor.groupsWithState=()=>[a,b,c].map((image,i)=>[i,{image}]);
+  s.refresh(); s.play(); s.visibilityChanged(true);
+  a.currentTime=1; b.currentTime=.925; c.currentTime=1.09; c.seeking=true;
+  s.visibilityChanged(false); s._tick();
+  assert.equal(b.currentTime,1); assert.equal(c.currentTime,1.09);
+  b.currentTime=.94; c.seeking=false; s._tick();
+  assert.equal(b.currentTime,.94); assert.equal(c.currentTime,1);
+  s.pause();
+});
+for (const command of ['scrub','pause and play','replacement clock','automatic rewind']) {
+  test('pending tab correction cannot outlive '+command,()=>{
+    const {s,a,b}=setup();
+    s.play(); s.visibilityChanged(true); b.seeking=true;
+    s.visibilityChanged(false); s._tick(); b.seeking=false;
+    let clock=a;
+    if (command==='scrub') s.seek(1);
+    if (command==='pause and play') {s.pause();s.play();}
+    if (command==='replacement clock') {
+      clock=new Clip(9); clock.play();
+      s.editor.groupsWithState=()=>[clock,b].map((image,i)=>[i,{image}]);
+      s.refresh();
+    }
+    if (command==='automatic rewind') {
+      a.currentTime=6; a.ended=a.paused=true; a.dispatchEvent(new Event('ended'));
+    }
+    clock.currentTime=1; b.currentTime=1.08; s._tick();
+    assert.equal(b.currentTime,1.08);
+    s.pause();
+  });
+}
+test('tab return resumes a metadata-only paused clip and holds an expired one',()=>{
+  for (const t of [1,4]) {
+    const {s,a,b}=setup();
+    s.play(); s.visibilityChanged(true); a.currentTime=t; b.readyState=1;
+    if (t===1) b.pause();
+    s.visibilityChanged(false); s._tick();
+    assert.equal(b.paused,t===4);
+    assert.equal(b.currentTime,t===4?2.99:1);
+    s.pause();
+  }
+});

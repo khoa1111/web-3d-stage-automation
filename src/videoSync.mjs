@@ -4,7 +4,7 @@ function holdTime(duration) {
   return Math.max(0, duration - 0.01);
 }
 
-export function followerAction(t, duration, currentTime, paused, seeking) {
+export function followerAction(t, duration, currentTime, paused, seeking, threshold = 0.12) {
   if (seeking) return 'none';
   if (!Number.isFinite(t) || t < 0) return 'none';
   if (!Number.isFinite(duration) || duration <= 0) return 'none';
@@ -17,7 +17,7 @@ export function followerAction(t, duration, currentTime, paused, seeking) {
   }
 
   if (paused) return 'resume';
-  if (Math.abs(t - currentTime) > 0.12) return 'align';
+  if (Math.abs(t - currentTime) > threshold) return 'align';
   return 'none';
 }
 
@@ -66,6 +66,7 @@ export class VideoSync {
     this._previousClock = null;
     this._loopTiming = null;
     this._waitingClock = null;
+    this._tabReturn = null;
     if (typeof editor?.addEventListener === 'function') {
       editor.addEventListener('group-audio-toggled', ({ detail }) => {
         this._retryAudio(editor.getVideoFor(detail.group));
@@ -116,6 +117,7 @@ export class VideoSync {
       return;
     }
     this._cleanupListeners();
+    this._tabReturn = null;
     this.videos = vs;
     if (!seen.has(this._reviewClock)) this._reviewClock = null;
     if (!seen.has(this._previousClock)) this._previousClock = null;
@@ -296,6 +298,7 @@ export class VideoSync {
   }
 
   _abortFollowers() {
+    this._tabReturn = null;
     this._loopTiming = null;
     this._waitingClock = null;
     this._flushStarts();
@@ -385,6 +388,7 @@ export class VideoSync {
 
   // Automatic loops keep failed sources isolated until the user retries.
   _playTimeline(restart = false) {
+    this._tabReturn = null;
     const prior = this._loopTiming;
     this._loopTiming = null;
     if (!this.videos.length) return;
@@ -444,6 +448,7 @@ export class VideoSync {
   }
 
   pause() {
+    this._tabReturn = null;
     this._intentSeq++;
     this._loopTiming = null;
     this._flushStarts();
@@ -522,6 +527,7 @@ export class VideoSync {
 
   seek(time, automaticLoop = false) {
     if (!Number.isFinite(time)) return;
+    this._tabReturn = null;
     this._intentSeq++;
     this._reviewClock = null;
     const t = Math.max(0, Math.min(this.duration(), time));
@@ -606,6 +612,7 @@ export class VideoSync {
     const master = this._playbackClock();
     if (this._running && master?.error) return this._abortFollowers();
     if (hidden) {
+      this._tabReturn = null;
       this._flushStarts(true);
       this._restoreRates();
       this._hiddenClock = this._running && master && !master.paused ? master : null;
@@ -617,6 +624,11 @@ export class VideoSync {
         master.ended || this._blocked.has(master)) return;
     this._nextAlign = new WeakMap();
     this._stopTick();
+    // Audible tracks cannot use rate trimming. Check each returning clip
+    // once against a single frame at 25 fps after any pending seek settles.
+    const pending = new Set(this._timeline().filter(v => v !== master && !v.error &&
+      !this._blocked.has(v) && !this._failedSeeks.has(v)));
+    this._tabReturn = pending.size ? {master, pending} : null;
     this._start(master);
     this._startTick();
   }
@@ -713,6 +725,7 @@ export class VideoSync {
     this._raf=0;
     if (this._pendingStarts.length) return;
     const master=this._playbackClock();
+    if (this._tabReturn && this._tabReturn.master !== master) this._tabReturn = null;
     if (master?.error || this._waitingClock?.error) return this._abortFollowers();
     if(!master||master.paused||master.ended){this._restoreRates();this._renderControls();return;}
     const recovering = this._waitingClock === master;
@@ -726,10 +739,21 @@ export class VideoSync {
     if (this._loopTiming) this._sampleLoop(master, t);
     if(!master.seeking && this.videos.length>1){
       const now=performance.now();
+      const pending = this._tabReturn?.pending;
       for(const v of this.videos){
-        if (v.error) { this._samples.delete(v); continue; }
-        if(v===master||v._isLive||this._blocked.has(v)||this._failedSeeks.has(v))continue;
-        const action=followerAction(t,v.duration,v.currentTime,v.paused,v.seeking);
+        if (v.error) this._samples.delete(v);
+        if(v===master||v._isLive||v.error||this._blocked.has(v)||this._failedSeeks.has(v)){
+          pending?.delete(v);
+          continue;
+        }
+        const returning = pending?.has(v);
+        // A paused clip may need play() to load its next frame. Keep the
+        // normal resume and end-of-clip handling independent of its buffer.
+        if (returning && (v.seeking || (t < v.duration && !v.paused &&
+            (master.readyState < 3 || v.readyState < 2)))) continue;
+        if (returning) pending.delete(v);
+        const action=followerAction(t,v.duration,v.currentTime,v.paused,v.seeking,
+          returning ? .040001 : undefined);
         if (action !== 'align' && !v.seeking) this._samples.delete(v);
         this._fineSync(v,master,action,now);
         if(action==='hold'){v.pause();this._seekFollower(v, holdTime(v.duration));}
@@ -746,6 +770,7 @@ export class VideoSync {
           this._nextAlign.set(v,now+500);
         }
       }
+      if (pending?.size === 0) this._tabReturn = null;
     }
     this._renderControls();
     this._startTick();
