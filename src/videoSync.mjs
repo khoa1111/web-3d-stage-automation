@@ -238,10 +238,11 @@ export class VideoSync {
 
   // Keep the clock playing so the browser can refill its buffer. A
   // follower waiting for data must never stall the other tracks.
-  _waitForClock(v) {
+  _waitForClock(v, joining = false) {
     if (this._loopTiming?.follower === v && v.readyState < 3) this._loopTiming = null;
+    const pendingSeek = joining && v.seeking;
     if (!this._running || v !== this._master() || v.paused || v.ended ||
-        v.error || v.readyState >= 3) return;
+        v.error || (v.readyState >= 3 && !pendingSeek)) return;
     this._loopTiming = null;
     this._waitingClock = v;
     this._flushStarts();
@@ -451,6 +452,9 @@ export class VideoSync {
     }
     this._running = true;
     this._start(video);
+    // The new clock can still be seeking when play() returns. Hold the
+    // other clips now, without relying on a later waiting event.
+    if (video.seeking || video.readyState < 3) this._waitForClock(video, true);
     this._startTick();
     this._renderControls();
   }

@@ -854,3 +854,70 @@ test('successive longer sources take over playback without rewinding or restarti
   }
   s.pause();
 });
+
+for(const mode of ['metadata','seeking','both','ready','shorter','pause','failed','fallback','stale','second']){
+  test('restore waits for a late clock before the browser waiting event: '+mode,()=>{
+    const {s,a,b,live}=setup();
+    const group=[a,b,live];
+    s.editor.groupsWithState=()=>group.map((image,i)=>[i,{image}]);
+    s.play();
+    a.currentTime=b.currentTime=1.25;
+    a.muted=false;a.volume=.45;
+    const join=clip=>{
+      group.push(clip);
+      s.refresh();
+      s.joinRestored(clip,new Set(group));
+    };
+    const late=new Clip(mode==='shorter'?4:9);
+    late.readyState=['ready','seeking'].includes(mode)?4:1;
+    late.seeking=!['ready','metadata'].includes(mode);
+    join(late);
+    assert.equal(late.currentTime,1.25);
+    assert.ok(!late.paused&&!live.paused);
+    if(mode==='ready'||mode==='shorter'){
+      assert.ok(!a.paused&&!b.paused);
+      s.pause();
+      return;
+    }
+    if(mode==='stale')late.dispatchEvent(new Event('playing'));
+    s._tick();
+    assert.ok(a.paused&&b.paused&&!live.paused);
+    assert.equal(a.currentTime,1.25);
+    if(mode==='pause')s.pause();
+    if(mode==='failed'){
+      late.error={code:3};
+      late.dispatchEvent(new Event('error'));
+    }
+    if(mode==='second'){
+      const last=new Clip(12);
+      last.readyState=1;
+      join(last);
+      late.readyState=4;late.seeking=false;
+      late.dispatchEvent(new Event('playing'));
+      s._tick();
+      assert.ok(late.paused&&a.paused&&b.paused&&!last.paused);
+      last.readyState=4;
+      last.dispatchEvent(new Event('playing'));
+    }
+    late.readyState=4;late.seeking=false;
+    if(mode==='fallback')s._tick();
+    else late.dispatchEvent(new Event('playing'));
+    const stopped=mode==='pause'||mode==='failed';
+    assert.equal(a.paused,stopped);
+    assert.equal(b.paused,stopped);
+    assert.equal(live.paused,mode==='pause');
+    assert.equal(a.volume,.45);
+    assert.ok(!a.muted);
+    assert.equal(a.currentTime,1.25);
+    s.pause();
+  });
+}
+
+test('a stale waiting event at high readiness during ordinary scrubbing leaves followers playing',()=>{
+  const {s,a,b}=setup();
+  s.play();
+  a.seeking=true;
+  a.dispatchEvent(new Event('waiting'));
+  assert.ok(!a.paused&&!b.paused);
+  s.pause();
+});
