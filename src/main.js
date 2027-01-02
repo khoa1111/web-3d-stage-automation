@@ -38,6 +38,7 @@ const sections = new SectionsManager(ledManager, viewer, editor, undo, {
   loadMapledFromFile: (file) => loadMapledFile(file,true),
   loadMapledFromUrl: (groupName, url, kind) => loadMapledFromUrl(groupName, url, kind, true),
   capturePlaybackIntent: () => videoSync.capturePlaybackIntent(),
+  joinRestored: (video, restored) => videoSync.joinRestored(video, restored),
   alignRestored: restored => {
     videoSync.refresh();
     videoSync.alignRestored(restored);

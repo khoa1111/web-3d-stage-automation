@@ -795,3 +795,62 @@ for (const action of ['pause','scrub','manual','removed','live','playing','short
     assert.equal(a.currentTime,4);
   });
 }
+
+for (const mode of ['longer','equal','shorter','past-end','live','live-first','paused','manual','removed','refused','failed-seek','invalid-time','ended','error']) {
+  test('join restored video during playback: '+mode,async()=>{
+    const {s,a,b,live}=setup();
+    const first=mode==='live-first'?live:a;
+    const next=mode==='live'?live:b;
+    if(next===b)b.duration=mode==='shorter'||mode==='past-end'?3:mode==='equal'?6:9;
+    const group=[first];
+    s.editor.groupsWithState=()=>group.map((image,i)=>[i,{image}]);
+    s.refresh();
+    s.play();
+    if(first!==live)first.currentTime=mode==='past-end'?4:mode==='invalid-time'?NaN:2;
+    if(mode==='paused')s.pause();
+    if(mode==='ended')first.ended=first.paused=true;
+    if(mode==='removed')group.length=0;
+    if(mode==='error')next.error={code:3};
+    if(mode==='refused')next.play=()=>Promise.reject({name:'NotAllowedError'});
+    if(mode==='failed-seek')Object.defineProperty(next,'currentTime',{get(){return 0},set(){throw Error('seek')}});
+    group.push(next);
+    s.refresh();
+    const restored=new Set(mode==='manual'?[next]:group);
+    s.joinRestored(next,restored);
+    await Promise.resolve();
+    const joined=['longer','equal','shorter','live','live-first'].includes(mode);
+    assert.equal(next.paused,!joined);
+    if(joined){
+      assert.equal(next.currentTime,mode==='live'||mode==='live-first'?0:2);
+      assert.ok(s._running&&s._raf&&!first.paused);
+      if(mode==='longer')assert.equal(s.currentTime(),2);
+    }
+    if(mode==='past-end')assert.equal(next.currentTime,2.99);
+    if(mode==='failed-seek'||mode==='refused')assert.ok(first.paused&&!s._running);
+    if(mode==='manual')assert.ok(!first.paused);
+    if(mode==='paused')assert.ok(first.paused);
+    s.pause();
+  });
+}
+
+test('successive longer sources take over playback without rewinding or restarting existing clips',()=>{
+  const {s,a,b}=setup();
+  const group=[b];
+  s.editor.groupsWithState=()=>group.map((image,i)=>[i,{image}]);
+  s.refresh();
+  s.play();
+  b.currentTime=1.5;
+  for (const next of [a,new Clip(9),new Clip(12)]) {
+    const previous=s._master();
+    const t=previous.currentTime;
+    previous.play=()=>assert.fail('playing source was restarted');
+    group.push(next);
+    s.refresh();
+    s.joinRestored(next,new Set(group));
+    assert.equal(s._master(),next);
+    assert.equal(s.currentTime(),t);
+    assert.ok(group.every(v=>!v.paused));
+    for(const v of group)v.currentTime+=.25;
+  }
+  s.pause();
+});

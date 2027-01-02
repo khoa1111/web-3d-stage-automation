@@ -179,13 +179,13 @@ export class VideoSync {
     return max;
   }
 
-  _master() {
-    let master=null;
-    for(const v of this.videos){
-      if(!v._isLive && Number.isFinite(v.duration) && v.duration>0 &&
-          (!master || v.duration>master.duration))master=v;
+  _master(exclude = null) {
+    let best = null;
+    for (const v of this.videos) {
+      if (v === exclude || v._isLive || !Number.isFinite(v.duration) || v.duration <= 0) continue;
+      if (!best || v.duration > best.duration) best = v;
     }
-    return master;
+    return best;
   }
 
   _lostDuration(v) {
@@ -420,6 +420,38 @@ export class VideoSync {
     // Freeze the review frame against the paused master, not the last RAF.
     this._reviewClock = this._master();
     this._alignPaused(this._reviewClock);
+    this._renderControls();
+  }
+
+  // During restore, refresh() can promote a longer, still-paused clip.
+  // Take the time from the old clock before the next tick sees the new one.
+  joinRestored(video, restored) {
+    if (!this.videos.includes(video) || !this.videos.every(v => restored.has(v))) return;
+    if (!video.paused || video.ended || video.error || this._blocked.has(video) ||
+        this._failedSeeks.has(video) || !this.isPlaying()) return;
+    if (video._isLive) {
+      this._start(video);
+      return;
+    }
+    if (this._lostDuration(video)) return;
+
+    const prior = this._master(video);
+    if (prior && (!this._running || prior.paused || prior.ended || prior.error)) return;
+    // When only live streams were playing, the first finite clip begins at zero.
+    if (!prior && !this._live().some(v => !v.paused && !v.ended && !v.error)) return;
+    const t = prior ? prior.currentTime : 0;
+    if (!Number.isFinite(t) || t < 0) return;
+    if (t >= video.duration) {
+      this._seekFollower(video, holdTime(video.duration));
+      return;
+    }
+    if (Math.abs(video.currentTime - t) > .04 && !this._seekFollower(video, t)) {
+      if (video === this._master()) this._abortFollowers();
+      return;
+    }
+    this._running = true;
+    this._start(video);
+    this._startTick();
     this._renderControls();
   }
 

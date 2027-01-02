@@ -493,3 +493,23 @@ for (const multi of [false,true]) {
     assert.equal(starts,1);
   });
 }
+
+test('only a new selected-scene source can join during a user-started restore',async()=>{
+  const {store,snap}=fixture(true);
+  snap.scenes[0].groups.other={streamUrl:'https://example.invalid/inactive'};
+  snap.scenes[1].groups.wing={streamUrl:'https://example.invalid/active'};
+  let changed=false;
+  store._hooks.capturePlaybackIntent=()=>()=>!changed;
+  store._hooks.loadMapledFromUrl=name=>({name});
+  const load=store._hooks.loadMapledFromFile;
+  store._hooks.loadMapledFromFile=async file=>{
+    const media=await load(file);
+    changed=true;
+    return media;
+  };
+  const joined=[];
+  store._hooks.joinRestored=(video,restored)=>joined.push([video.name,[...restored].map(v=>v.name)]);
+  store._hooks.playRestored=()=>assert.fail('unexpected automatic start');
+  assert.ok(await store._restoreScenes(snap));
+  assert.deepEqual(joined,[['wing',['three','wing']]]);
+});
