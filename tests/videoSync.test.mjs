@@ -1068,3 +1068,85 @@ test('tab return corrects drift after a clock change without suspension',()=>{
   b.currentTime=1.83; s.visibilityChanged(false); s._tick();
   assert.equal(b.currentTime,1.75); s.pause();
 });
+
+for (const mode of ['pause event','late clock','late follower','repeated event','native resume','buffer','user pause','refusal']) {
+  test('partial suspension holds finite followers while hidden: '+mode,async()=>{
+    const {s,a,b,live}=setup();
+    b.muted=false; b.volume=.4;
+    s.play(); s.seek(1.5); s.visibilityChanged(true);
+    a.pause();
+    if (mode.startsWith('late')) {
+      const late=new Clip(mode==='late clock'?9:4);
+      const group=[a,b,late,live];
+      s.editor.groupsWithState=()=>group.map((image,i)=>[i,{image}]);
+      s.refresh(); s.joinRestored(late,new Set(group));
+      assert.ok(b.paused);
+    }
+    a.dispatchEvent(new Event('pause'));
+    if (mode==='repeated event') {
+      a.dispatchEvent(new Event('pause'));
+      b.dispatchEvent(new Event('pause'));
+    }
+    assert.ok(b.paused && !live.paused);
+    assert.equal(b.currentTime,1.5);
+    const clock=s._master();
+    if (mode==='user pause') s.pause();
+    if (mode==='refusal') clock.play=()=>Promise.reject({name:'NotAllowedError'});
+    if (mode==='buffer') clock.readyState=1;
+    if (mode==='native resume') {
+      clock.play(); clock.dispatchEvent(new Event('playing'));
+      assert.ok(!b.paused);
+    }
+    s.visibilityChanged(false); await Promise.resolve(); s._tick();
+    if (mode==='buffer') {
+      assert.ok(b.paused);
+      clock.readyState=4; clock.dispatchEvent(new Event('playing'));
+    }
+    const stopped=mode==='user pause'||mode==='refusal';
+    assert.equal(clock.paused,stopped); assert.equal(b.paused,stopped);
+    assert.equal(b.currentTime,1.5);
+    assert.equal(b.muted,false); assert.equal(b.volume,.4);
+    assert.equal(live.paused,mode==='user pause');
+    s.pause();
+  });
+}
+for (const mode of ['stale','follower','visible','end','removed']) {
+  test('unrelated pause leaves other groups alone: '+mode,()=>{
+    const {s,a,b,live}=setup();
+    const other=new Clip(4);
+    let group=[a,b,other,live];
+    s.editor.groupsWithState=()=>group.map((image,i)=>[i,{image}]);
+    s.refresh(); s.play(); s.seek(1);
+    if (mode!=='visible') s.visibilityChanged(true);
+    const target=mode==='follower'?other:a;
+    target.pause();
+    if (mode==='removed') { group=group.slice(1); s.refresh(); }
+    if (mode==='end') a.ended=true;
+    if (mode==='stale') a.play();
+    target.dispatchEvent(new Event('pause'));
+    assert.ok(!b.paused&&!live.paused);
+    s.pause();
+  });
+}
+
+for (const action of ['remove live','pause then play','remove after pause','inactive clock']) {
+  test('partial suspension respects subsequent commands: '+action,()=>{
+    const {s,a,b}=setup();
+    s.play(); s.seek(1); s.visibilityChanged(true);
+    a.pause(); a.dispatchEvent(new Event('pause'));
+    assert.ok(b.paused);
+    if (action==='pause then play') {
+      s.pause(); s.visibilityChanged(false); s.play();
+      // Start the audible follower inside the new Play gesture.
+      assert.ok(!a.paused && !b.paused);
+    } else {
+      if (action==='remove after pause') s.pause();
+      if (action==='inactive clock') a.readyState=1;
+      s.editor.groupsWithState=()=>[a,b].map((image,i)=>[i,{image}]);
+      s.refresh(); s.visibilityChanged(false); s._tick();
+      assert.equal(a.paused,action==='remove after pause');
+      assert.equal(b.paused,action==='remove after pause'||action==='inactive clock');
+    }
+    s.pause();
+  });
+}

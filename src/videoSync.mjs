@@ -119,13 +119,17 @@ export class VideoSync {
     }
     this._cleanupListeners();
     this._tabReturn = null;
+    // When the browser paused the clock we held every other file, so
+    // removing a group can leave no moving element to signal play intent.
+    const held = this._running && this._waitingClock &&
+      this._waitingClock === this._hiddenClock && vs.every(v => this.videos.includes(v));
     this.videos = vs;
     if (!seen.has(this._hiddenClock)) this._hiddenClock = null;
     if (!seen.has(this._reviewClock)) this._reviewClock = null;
     if (!seen.has(this._previousClock)) this._previousClock = null;
     if (this._waitingClock && this._waitingClock !== this._master()) this._waitingClock = null;
     this._flushStarts(true);
-    this._running=this._timeline().some(v=>!v.paused&&!v.ended);
+    this._running = !!(held && this._waitingClock) || this._timeline().some(v=>!v.paused&&!v.ended);
 
     // A removed clock may promote a previously failed follower.
     const newMaster = this._playbackClock();
@@ -144,6 +148,10 @@ export class VideoSync {
     for (const v of this.videos) {
       const onState = event => {
         if (event.type === 'waiting') return this._waitForClock(v);
+        // A browser can suspend only the hidden video clock while an
+        // audible follower keeps playing. Hidden frames may never tick.
+        if (event.type === 'pause' && this._running && this._suspendedRestore(v) &&
+            v === this._master()) this._holdFollowers(v);
         if (event.type === 'playing' && this._running && this._waitingClock === v &&
             v === this._master() && !v.paused && !v.seeking && v.readyState >= 3) {
           // Resume on this event rather than waiting for a throttled frame.
@@ -253,6 +261,11 @@ export class VideoSync {
     const pendingSeek = joining && v.seeking;
     if (!this._running || v !== this._master() || v.paused || v.ended ||
         v.error || (v.readyState >= 3 && !pendingSeek)) return;
+    this._holdFollowers(v);
+    this._startTick();
+  }
+
+  _holdFollowers(v) {
     this._loopTiming = null;
     this._waitingClock = v;
     this._flushStarts();
@@ -260,7 +273,6 @@ export class VideoSync {
     for (const follower of this._timeline()) {
       if (follower !== v && !follower.paused) follower.pause();
     }
-    this._startTick();
   }
 
   _start(v) {
@@ -383,6 +395,9 @@ export class VideoSync {
 
   play() {
     this._intentSeq++;
+    // A ready clock no longer needs a hold. Start audible tracks in the
+    // user's Play gesture instead of deferring them to a frame callback.
+    if (this._waitingClock?.readyState >= 3 && !this._waitingClock.seeking) this._waitingClock = null;
     this._reviewClock = null;
     this._previousClock = null;
     this._failedSeeks = new WeakSet();
@@ -487,9 +502,10 @@ export class VideoSync {
       if (video === this._master()) {
         if (!this._seekFollower(video, prior.currentTime)) return this._abortFollowers();
         this._hiddenClock = video;
-        if (video.seeking || video.readyState < 3) this._waitingClock = video;
       }
       this._running = true;
+      // The old clock's pause event may still be queued after promotion.
+      this._holdFollowers(this._hiddenClock);
       return;
     }
     if (!this.isPlaying()) return;
