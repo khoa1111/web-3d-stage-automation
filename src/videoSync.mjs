@@ -389,22 +389,30 @@ export class VideoSync {
     this._loopTiming = null;
     if (!this.videos.length) return;
     const timeline = this._timeline();
+    // A fresh map invalidates late rejections. Preserve settled refusals on
+    // automatic rewinds, including an audible policy denial (false).
+    const previous = this._blocked;
     this._blocked = new WeakMap();
+    if (restart) {
+      for (const v of this.videos) {
+        if (previous.has(v)) this._blocked.set(v, previous.get(v));
+      }
+    }
     this._running=timeline.length>0;
     const master=this._playbackClock();
     if (this._waitingClock !== master) this._waitingClock = null;
-    if (master?.error) {
+    if (master?.error || this._blocked.has(master)) {
       this._abortFollowers();
       for (const v of this._live()) this._start(v);
       return;
     }
     if (master && (master.ended || master.currentTime >= master.duration)) {
-      if (this.seek(0) === false) return;
+      if (this.seek(0, restart) === false) return;
     }
     const t=this.currentTime();
     const clips=[];
     for(const v of timeline){
-      if (v.error || this._failedSeeks.has(v)) continue;
+      if (v.error || this._blocked.has(v) || this._failedSeeks.has(v)) continue;
       if (t >= v.duration) {
         v.pause();
         if (v !== master && !v.seeking && Number.isFinite(v.duration) && v.duration > 0) {
@@ -512,7 +520,7 @@ export class VideoSync {
     else this.play();
   }
 
-  seek(time) {
+  seek(time, automaticLoop = false) {
     if (!Number.isFinite(time)) return;
     this._intentSeq++;
     this._reviewClock = null;
@@ -539,7 +547,7 @@ export class VideoSync {
       }
     }
     for (const v of this._timeline()) {
-      if (v === master || v.error) continue;
+      if (v === master || v.error || (automaticLoop && this._blocked.has(v))) continue;
       if (!Number.isFinite(v.duration) || v.duration <= 0) continue;
       if (t >= v.duration) {
         v.pause();

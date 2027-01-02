@@ -102,3 +102,63 @@ test('an expired clip rejecting its initial hold stays isolated across automatic
   s.seek(2);assert.ok(!b.paused&&!b.muted);assert.equal(b.volume,.4);
   assert.equal(live.writes,0);
 });
+
+function loopFixture(){
+  const master=new Clip(6), wing=new Clip(3), live=new Clip(Infinity);
+  live._isLive=true;
+  const controls=()=>({classList:{toggle(){},add(){},remove(){}},addEventListener(){}});
+  const sync=new VideoSync({groupsWithState:()=>[master,wing,live].map((image,i)=>[i,{image}])},controls,String);
+  sync.refresh();
+  function rewind(){
+    master.ended=master.paused=true;
+    master.time=master.duration;
+    master.dispatchEvent(new Event('ended'));
+  }
+  return {master,wing,live,sync,rewind};
+}
+
+for(const reason of ['NotAllowedError','NotSupportedError']){
+  for(const source of ['muted','audible','live']){
+    test('rejected '+source+' stays isolated across loops: '+reason,async()=>{
+      const {master,wing,live,sync,rewind}=loopFixture();
+      const denied=source==='live'?live:wing;
+      denied.muted=source!=='audible';
+      master.webkitAudioDecodedByteCount=0;
+      denied.webkitAudioDecodedByteCount=20;
+      let attempts=0;
+      denied.play=()=>{attempts++;return Promise.reject({name:reason})};
+      sync.play();
+      sync._flushStarts(true);
+      await Promise.resolve();
+      for(let i=0;i<4;i++){
+        rewind();
+        await Promise.resolve();
+        assert.equal(attempts,1);
+        assert.equal(denied.writes,0);
+        assert.equal(sync._pendingStarts.length,0);
+        assert.ok(!master.paused&&denied.paused);
+        assert.equal(sync._blocked.get(denied),reason==='NotAllowedError'?denied.muted:null);
+      }
+      sync.seek(1);
+      assert.equal(denied.time,source==='live'?0:1);
+      assert.equal(attempts,1);
+      delete denied.play;
+      sync.play();
+      assert.ok(!denied.paused&&!master.paused);
+      sync.pause();
+    });
+  }
+}
+
+test('late play denial from a previous loop cannot block a successful new attempt',async()=>{
+  const {wing,sync,rewind}=loopFixture();
+  let reject;
+  wing.play=()=>new Promise((_,fail)=>{reject=fail});
+  sync.play();
+  delete wing.play;
+  rewind();
+  reject({name:'NotAllowedError'});
+  await Promise.resolve();
+  assert.ok(!sync._blocked.has(wing)&&!wing.paused);
+  sync.pause();
+});
