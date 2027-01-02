@@ -241,3 +241,19 @@ test('blank URL leaves another import untouched',async t=>{
   assert.equal(videos.length,0);
   request.finish();
 });
+
+for (const duration of [3, Infinity]) {
+  test('deferred URL stays paused after metadata, duration='+duration, async t=>{
+    const {editor,videos,apply}=setup(t);
+    const job=openMapledStream(editor,'a',mp4,'url',apply('a'),undefined,{deferPlayback:true});
+    const video=videos[0];
+    video.duration=duration;
+    video.dispatchEvent(new Event('loadedmetadata'));
+    assert.equal(await job,video);
+    assert.equal(editor.getVideoFor('a'),video);
+    assert.equal(video.autoplay,false);
+    assert.equal(video.paused,true);
+    assert.equal(video._isLive,duration===Infinity);
+    assert.equal(editor._pendingImports.size,0);
+  });
+}

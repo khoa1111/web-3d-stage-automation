@@ -96,7 +96,7 @@ async function connectWhep(video, url, signal) {
   await pc.setRemoteDescription({type:'answer', sdp});
 }
 
-async function prepare(video, info, signal, loadHls) {
+async function prepare(video, info, signal, loadHls, deferPlayback) {
   if (info.kind === 'whep') {
     await connectWhep(video, info.url, signal);
   } else if (/\.m3u8(\?|$)/i.test(info.url) && !video.canPlayType('application/vnd.apple.mpegurl')) {
@@ -111,6 +111,7 @@ async function prepare(video, info, signal, loadHls) {
   }
   await waitForMetadata(video, signal);
   signal.throwIfAborted();
+  if (deferPlayback) return;
   try {
     await video.play();
   } catch (err) {
@@ -119,7 +120,8 @@ async function prepare(video, info, signal, loadHls) {
   }
 }
 
-export async function openMapledStream(editor, key, rawUrl, kind, apply, loadHls = loadHlsModule) {
+export async function openMapledStream(editor, key, rawUrl, kind, apply, loadHls = loadHlsModule,
+                                       { deferPlayback = false } = {}) {
   const url = (rawUrl || '').trim();
   if (!url) return null;
   const whep = kind === 'whep' || /^webrtc:/i.test(url) || /\/whep\/?(\?|$)/i.test(url);
@@ -128,7 +130,10 @@ export async function openMapledStream(editor, key, rawUrl, kind, apply, loadHls
   if (!whep) video.crossOrigin = 'anonymous';
   video.muted = true;
   video.playsInline = true;
-  video.autoplay = true;
+  // During project restore, collect metadata without advancing the timeline
+  // or playing audio when the editor applies the saved group settings.
+  video.autoplay = !deferPlayback;
+  if (deferPlayback) video.preload = 'auto';
   video.loop = false;
 
   const controller = new AbortController();
@@ -142,7 +147,7 @@ export async function openMapledStream(editor, key, rawUrl, kind, apply, loadHls
       onAbort = () => reject(signal.reason);
       signal.addEventListener('abort', onAbort, {once:true});
     });
-    await Promise.race([prepare(video, info, signal, loadHls), aborted]);
+    await Promise.race([prepare(video, info, signal, loadHls, deferPlayback), aborted]);
     if (!request.current()) return null;
     signal.throwIfAborted();
     // End the reservation before setMapledImage invalidates pending loads.

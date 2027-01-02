@@ -441,3 +441,32 @@ for(const result of ['partial','interrupted','model error','ok']){
     assert.deepEqual(notes.map(n=>n[0]),expected[result]);
   });
 }
+
+for (const multi of [false,true]) {
+  test('one playback handoff after the selected scene finishes, multi='+multi,async()=>{
+    const {store,editor,snap,loads}=fixture(multi);
+    snap.scenes[snap.activeScene].groups.camera={streamUrl:'https://example.invalid/feed'};
+    const starts=[];
+    store._hooks.loadMapledFromFile=file=>{loads.push(file.name);return {name:file.name}};
+    store._hooks.loadMapledFromUrl=key=>{loads.push(key);return {name:key}};
+    store._hooks.playRestored=videos=>{
+      assert.equal(editor.activeGroup,'wing');
+      starts.push([...videos].map(v=>v.name));
+      assert.equal(loads.at(-1),'camera');
+    };
+    assert.equal(await store._restoreScenes(snap),true);
+    assert.deepEqual(starts,[multi?['three','camera']:['one','two','camera']]);
+  });
+
+  test('no playback after cancellation during final group selection, multi='+multi,async()=>{
+    const {store,editor,snap}=fixture(multi);
+    snap.view.activeGroup='final';
+    const select=editor.setActiveGroup.bind(editor);
+    editor.setActiveGroup=key=>{
+      select(key);
+      if(key==='final')editor.cancelMapledImports();
+    };
+    store._hooks.playRestored=()=>assert.fail('obsolete scene');
+    assert.equal(await store._restoreScenes(snap),false);
+  });
+}

@@ -61,7 +61,7 @@ export class SectionsManager {
     this.viewer = viewer;
     this.editor = editor;
     this.undo = undo;
-    this._hooks = hooks; // { getModelFile, loadModelFromFile, loadMapledFromFile, loadMapledFromUrl, getScenes }
+    this._hooks = hooks; // { getModelFile, loadModelFromFile, loadMapledFromFile, loadMapledFromUrl, playRestored, getScenes }
     this._autoTimer = null;
     this._dlgRestore = document.getElementById('dlg-restore');
     this._dlgProjects = document.getElementById('dlg-projects');
@@ -932,9 +932,12 @@ export class SectionsManager {
 
     // A scene change while waiting for a file must also stop the outer
     // traversal, or it could switch the editor back to an obsolete project.
+    const restored = new Set();
+    let current;
     const restoreCurrent = async (media, groups, sceneIndex = 0) => {
+      restored.clear();
       const failed = group => report?.(sceneIndex, group);
-      const current = this.editor.captureMapledContext();
+      current = this.editor.captureMapledContext();
       // Reserve streams before the first file fetch. A manual replacement
       // while a different group loads must take priority over this snapshot.
       const pending = new Map();
@@ -943,8 +946,8 @@ export class SectionsManager {
           if (group.streamUrl) pending.set(name, this.editor.beginMapledImport(name));
         }
         const files = media.filter(entry => !pending.has(entry.group));
-        if (!(await this._restoreGroupMedia(files, current, failed)) || !current()) return false;
-        await this._restoreGroupStreams(groups, current, pending, failed);
+        if (!(await this._restoreGroupMedia(files, current, failed, restored)) || !current()) return false;
+        await this._restoreGroupStreams(groups, current, pending, failed, restored);
         return current();
       } finally {
         for (const request of pending.values()) request.finish();
@@ -954,20 +957,20 @@ export class SectionsManager {
     if (sm) {
       const active = Math.min(Math.max(0, snap.activeScene ?? 0), sceneSnaps.length - 1);
       sm.setScenes(this._buildScenes(sceneSnaps), active);
-      // Restore non-active scenes first, then the active scene LAST: switching
-      // away from a scene pauses its videos, so loading the active scene last
-      // leaves its media playing.
+      // Load the selected scene last so only its videos reach playRestored.
       const order = sceneSnaps.map((_, i) => i).filter((i) => i !== active).concat(active);
       for (const i of order) {
         sm.go(i, true); // make scene i the editor's active groups
-        if (!(await restoreCurrent(entries.filter(e => e.scene === i), sceneSnaps[i].groups, i))) return false;
+        if (!(await restoreCurrent(entries.filter(e => e.scene === i), sceneSnaps[i].groups, i)) || !current()) return false;
       }
     } else {
       // No scene manager: restore everything into the single live group map.
-      if (!(await restoreCurrent(entries, sceneSnaps[0].groups))) return false;
+      if (!(await restoreCurrent(entries, sceneSnaps[0].groups)) || !current()) return false;
     }
 
     if (snap.view?.activeGroup != null) this.editor.setActiveGroup(snap.view.activeGroup);
+    if (!current()) return false;
+    if (restored.size) this._hooks.playRestored?.(restored);
     return true;
   }
 
@@ -992,7 +995,7 @@ export class SectionsManager {
   }
 
   // Load embedded/served media files into the editor's CURRENT (active) groups.
-  async _restoreGroupMedia(entries, current = this.editor.captureMapledContext(), failed) {
+  async _restoreGroupMedia(entries, current = this.editor.captureMapledContext(), failed, restored) {
     if (!current()) return false;
     // Reserve queued groups before the first fetch. Duplicate keys are
     // already superseded by the editor's most recent request for each key.
@@ -1021,9 +1024,10 @@ export class SectionsManager {
           if (!request.current() || this.editor.activeGroup !== e.group) continue;
           // Hand off to the file importer, which owns its own decode cancellation.
           request.finish();
-          await this._hooks.loadMapledFromFile?.(
+          const video = await this._hooks.loadMapledFromFile?.(
             new File([blob], e.name || 'media', { type: e.type || '' })
           );
+          if (video) restored?.add(video);
         } catch (err) {
           if (current() && !signal.aborted) {
             failed?.(e.group);
@@ -1038,7 +1042,7 @@ export class SectionsManager {
   }
 
   // Reconnect live streams for the CURRENT (active) scene's groups.
-  async _restoreGroupStreams(groupsSnap, current, pending, failed) {
+  async _restoreGroupStreams(groupsSnap, current, pending, failed, restored) {
     for (const [name, request] of pending) {
       if (!current()) return;
       if (!request.current()) continue;
@@ -1047,7 +1051,8 @@ export class SectionsManager {
         this.editor.setActiveGroup(name);
         if (!current()) return;
         if (!request.current() || this.editor.activeGroup !== name) continue;
-        await this._hooks.loadMapledFromUrl?.(name, g.streamUrl, g.streamKind);
+        const video = await this._hooks.loadMapledFromUrl?.(name, g.streamUrl, g.streamKind);
+        if (video) restored?.add(video);
       } catch (e) {
         if (!current()) return;
         failed?.(name);

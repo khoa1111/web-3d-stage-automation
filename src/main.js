@@ -37,6 +37,7 @@ const sections = new SectionsManager(ledManager, viewer, editor, undo, {
   loadModelFromFile: (file) => handle3DFile(file, true),
   loadMapledFromFile: (file) => loadMapledFile(file,true),
   loadMapledFromUrl: (groupName, url, kind) => loadMapledFromUrl(groupName, url, kind, true),
+  playRestored,
   getScenes: () => scenes, // SceneManager (declared below); read at save/load time
 });
 
@@ -177,13 +178,23 @@ async function loadMapledFile(file, restoring = false) {
   }
   if (!media) return;
   videoSync.refresh();
-  if (video) videoSync.play();
+  if (video && !restoring) videoSync.play();
   if (!_viewerMode) setMode('2d');
-  if (restoring) return;
+  if (restoring) return video ? media : null;
   if (video) {
     toast(t('toast.videoLoaded', { w: media.videoWidth, h: media.videoHeight, time: formatTime(media.duration) }), 'success');
   } else {
     toast(t('toast.imageLoaded', { w: media.naturalWidth, h: media.naturalHeight }), 'success');
+  }
+}
+
+// Only start the saved scene. A manual replacement during a slow restore
+// owns its own transport, even if the user has already paused it.
+function playRestored(restored) {
+  videoSync.refresh();
+  const { videos } = videoSync;
+  if (videos.length && videos.every(v => restored.has(v)) && !videoSync.isPlaying()) {
+    videoSync.play();
   }
 }
 
@@ -211,7 +222,7 @@ function applyMapledVideo(groupName, video, live, streamInfo = null, restoring =
     if (dd) dd.value = groupName;
   }
   videoSync.refresh();
-  if (!live) videoSync.play();
+  if (!live && !restoring) videoSync.play();
   if (!_viewerMode) setMode('2d'); // viewer stays in 3D; the 2D view is hidden
   if (!restoring) toast(t('toast.streamLoaded', { w: video.videoWidth || '?', h: video.videoHeight || '?' }), 'success');
 }
@@ -258,8 +269,8 @@ async function loadMapledFromCamera(groupName) {
 
 async function loadMapledFromUrl(groupName, rawUrl, kind, restoring = false) {
   try {
-    await openMapledStream(editor, groupName, rawUrl, kind, (video, live, info) =>
-      applyMapledVideo(groupName, video, live, info, restoring));
+    return await openMapledStream(editor, groupName, rawUrl, kind, (video, live, info) =>
+      applyMapledVideo(groupName, video, live, info, restoring), undefined, { deferPlayback: restoring });
   } catch (err) {
     if (restoring) throw err;
     toast(t('toast.streamFailed', { err: err.message || err.name }), 'error');
